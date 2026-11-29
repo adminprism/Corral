@@ -17,7 +17,7 @@ internal static class FencePainter
         return Math.Min(Math.Max(1, windowHeight), cover);
     }
 
-    public static void Draw(Graphics graphics, int width, int height, Color color, string title, int titleHeight, FenceCorner corner, bool border, int scrollVisible, int scrollTotal, int scrollOffset, double? thumbFraction = null)
+    public static void Draw(Graphics graphics, int width, int height, Color color, string title, int titleHeight, FenceCorner corner, bool border, int scrollVisible, int scrollTotal, int scrollOffset, double? thumbFraction = null, IReadOnlyList<string>? tabs = null, int activeTab = 0)
     {
         graphics.Clear(Color.Magenta);
         var bounds = ContentBounds(width, height);
@@ -35,7 +35,22 @@ internal static class FencePainter
             DrawScroll(graphics, scroll);
         if (TryGrip(width, height, titleHeight, corner, out int gripRight, out int gripBottom, out int gripSize))
             DrawGrip(graphics, gripRight, gripBottom, gripSize);
-        DrawTitle(graphics, bounds, title, titleHeight);
+        DrawTitle(graphics, width, color, title, titleHeight, tabs, activeTab);
+    }
+
+    public static int TabIndex(int width, int titleHeight, int count, int x, int y)
+    {
+        if (count < 2 || width <= 0 || titleHeight <= 0) return -1;
+        if (x < 0 || y < 0 || x >= width || y >= titleHeight) return -1;
+        int index = x * count / width;
+        return index >= count ? count - 1 : index;
+    }
+
+    private static void TabSlot(int width, int count, int index, out int x0, out int x1)
+    {
+        x0 = index <= 0 ? 0 : (index * width + count - 1) / count;
+        x1 = index >= count - 1 ? width : ((index + 1) * width + count - 1) / count;
+        if (x1 < x0) x1 = x0;
     }
 
     public static byte[] Rubber(int width, int height)
@@ -243,14 +258,54 @@ internal static class FencePainter
         graphics.FillPolygon(brush, corner);
     }
 
-    private static void DrawTitle(Graphics graphics, Rectangle bounds, string title, int titleHeight)
+    private static void DrawTitle(Graphics graphics, int width, Color color, string title, int titleHeight, IReadOnlyList<string>? tabs, int activeTab)
     {
         float textSize = Math.Max(12f, titleHeight * 0.42f);
         using var font = new Font("Segoe UI", textSize, FontStyle.Regular, GraphicsUnit.Pixel);
         using var textBrush = new SolidBrush(Color.White);
-        var measured = graphics.MeasureString(title, font);
-        graphics.DrawString(title, font, textBrush, bounds.X + 12, bounds.Y + Math.Max(0, (titleHeight - measured.Height) / 2f));
+        if (tabs == null || tabs.Count < 2)
+        {
+            var measured = graphics.MeasureString(title, font);
+            graphics.DrawString(title, font, textBrush, ContentInset + 12, ContentInset + Math.Max(0, (titleHeight - measured.Height) / 2f));
+            return;
+        }
+
+        int count = tabs.Count;
+        int top = 4;
+        int height = Math.Max(1, titleHeight - 8);
+        int radius = Math.Min(6, height / 2);
+        using var format = new StringFormat
+        {
+            Alignment = StringAlignment.Center,
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter,
+            FormatFlags = StringFormatFlags.NoWrap
+        };
+        using var activeFill = new SolidBrush(Shift(color, 36));
+        using var idleFill = new SolidBrush(Shade(Shade(color)));
+        using var edge = new Pen(Color.White, 1.5f);
+        for (int index = 0; index < count; index++)
+        {
+            // Те же границы, что у TabIndex: индекс равен x * count / width.
+            TabSlot(width, count, index, out int x0, out int x1);
+            var pill = new Rectangle(x0 + 3, top, Math.Max(1, x1 - x0 - 6), height);
+            bool active = index == activeTab;
+            if (radius <= 0)
+                graphics.FillRectangle(active ? activeFill : idleFill, pill);
+            else
+            {
+                using var path = Rounded(pill, radius);
+                graphics.FillPath(active ? activeFill : idleFill, path);
+                if (active) graphics.DrawPath(edge, path);
+            }
+
+            var text = new RectangleF(pill.X + 4, pill.Y, Math.Max(1, pill.Width - 8), pill.Height);
+            graphics.DrawString(tabs[index] ?? "", font, textBrush, text, format);
+        }
     }
+
+    private static Color Shift(Color color, int delta) =>
+        Color.FromArgb(Math.Clamp(color.R + delta, 0, 255), Math.Clamp(color.G + delta, 0, 255), Math.Clamp(color.B + delta, 0, 255));
 
     private static Rectangle ContentBounds(int width, int height) =>
         new(ContentInset, ContentInset, Math.Max(1, width - ContentInset * 2 - 1), Math.Max(1, height - ContentInset * 2 - 1));

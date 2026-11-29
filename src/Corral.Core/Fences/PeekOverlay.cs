@@ -43,14 +43,18 @@ internal sealed class PeekOverlay : INativeWindow
     private int _iconSize;
     private int _spacingX;
     private int _spacingY;
+    private string[] _tabs = [];
+    private int _activeTab;
 
-    public void Update(PixelRect visual, FenceModel model, FenceCorner corner, bool rested, PeekView icons)
+    public void Update(PixelRect visual, FenceModel model, FenceCorner corner, bool rested, PeekView icons, IReadOnlyList<string>? tabs = null, int activeTab = 0)
     {
         _visual = visual;
         _titleHeight = IconGrid.TitleHeight(Monitors.FromRect(visual).Dpi);
         var color = FencePainter.Parse(model.Color);
         _color = rested ? FencePainter.Lighten(color) : color;
         _caption = model.Title;
+        _tabs = tabs == null || tabs.Count < 2 ? [] : tabs.ToArray();
+        _activeTab = activeTab;
         _corner = corner;
         _border = model.ShowBorder;
         _visibleRows = icons.VisibleRows;
@@ -171,7 +175,7 @@ internal sealed class PeekOverlay : INativeWindow
     {
         if (dc.IsNull || _visual.Width <= 0 || _visual.Height <= 0) return;
         using var graphics = System.Drawing.Graphics.FromHdc(dc);
-        FencePainter.Draw(graphics, _visual.Width, _visual.Height, _color, _caption, _titleHeight, _corner, _border, _visibleRows, _totalRows, _scroll, null);
+        FencePainter.Draw(graphics, _visual.Width, _visual.Height, _color, _caption, _titleHeight, _corner, _border, _visibleRows, _totalRows, _scroll, null, _tabs.Length > 1 ? _tabs : null, _activeTab);
         if (icons) DrawGlyphs(graphics);
     }
 

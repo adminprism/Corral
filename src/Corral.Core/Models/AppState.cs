@@ -96,6 +96,9 @@ internal sealed class FenceModel
     public FenceKind Kind { get; set; } = FenceKind.Icons;
     public string? PortalPath { get; set; }
     public List<string> Icons { get; set; } = [];
+    public string GroupId { get; set; } = "";
+    public int TabOrder { get; set; }
+    public bool TabActive { get; set; }
 }
 
 internal sealed class SavedLayout

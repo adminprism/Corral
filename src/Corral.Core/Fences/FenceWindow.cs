@@ -18,8 +18,11 @@ internal sealed class FenceWindow : INativeWindow
     private const int MouseActivate = 0x0021;
     private const int NoActivate = 3;
 
+    private const int ClassifySlop = 12;
+
     private readonly DesktopHost _host;
-    private readonly FenceModel _model;
+    private FenceModel _model;
+    private FenceModel[] _tabs;
     private HWND _hwnd;
     private HWND _titleHwnd;
     private byte _bodyAlpha;
@@ -42,15 +45,46 @@ internal sealed class FenceWindow : INativeWindow
     private int _drawnTotal = int.MinValue;
     private string _drawnLook = "";
     private FenceCorner _corner = FenceCorner.Round;
+    private bool _classified = true;
+    private bool _split;
+    private bool _fromDetach;
+    private bool _titleDrop;
+    private PixelPoint _dropPoint;
+    private PixelPoint _lastPoint;
+    private PixelRect _dragScreen;
 
     public FenceWindow(DesktopHost host, FenceModel model)
     {
         _host = host;
         _model = model;
+        _tabs = [model];
     }
 
     public string Id => _model.Id;
-    internal bool Uses(FenceModel model) => ReferenceEquals(_model, model);
+    public FenceModel Active => _model;
+    public IReadOnlyList<FenceModel> Tabs => _tabs;
+    public PixelRect DragScreen => _dragScreen;
+    internal bool Uses(FenceModel model) => ReferenceEquals(_model, model) || Array.Exists(_tabs, item => ReferenceEquals(item, model));
+    internal bool Hosts(FenceModel model) => ReferenceEquals(_model, model);
+
+    public void Bind(FenceModel active, IReadOnlyList<FenceModel> tabs)
+    {
+        var next = tabs.Count == 0 ? [active] : tabs.ToArray();
+        bool same = ReferenceEquals(_model, active) && next.Length == _tabs.Length;
+        if (same)
+        {
+            for (int index = 0; index < next.Length; index++)
+            {
+                if (ReferenceEquals(next[index], _tabs[index])) continue;
+                same = false;
+                break;
+            }
+        }
+
+        _model = active;
+        _tabs = next;
+        if (!same) _drawnLook = "";
+    }
     public HWND Handle => _hwnd;
     public bool IsAlive => !_hwnd.IsNull && PInvoke.IsWindow(_hwnd).Value != 0;
     public bool IsInteracting { get; private set; }
@@ -78,7 +112,10 @@ internal sealed class FenceWindow : INativeWindow
     private string LookKey()
     {
         string opacity = _model.Opacity.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-        return string.Join('\u001f', _model.Color, opacity, _model.ShowBorder ? "1" : "0", _model.Title, ((int)_corner).ToString(System.Globalization.CultureInfo.InvariantCulture), _rested ? "1" : "0");
+        string tabs = _tabs.Length < 2
+            ? ""
+            : string.Join('\u001e', _tabs.Select(tab => tab.Id + tab.Title + (ReferenceEquals(tab, _model) ? "*" : "")));
+        return string.Join('\u001f', _model.Color, opacity, _model.ShowBorder ? "1" : "0", _model.Title, ((int)_corner).ToString(System.Globalization.CultureInfo.InvariantCulture), _rested ? "1" : "0", tabs);
     }
 
     public event Action<PixelRect, bool>? BoundsChanged;
@@ -89,6 +126,7 @@ internal sealed class FenceWindow : INativeWindow
     public event Action<SortMode>? SortRequested;
     public event Action? KeepVisibleRequested;
     public event Action? PortalRequested;
+    public event Action<int, PixelPoint>? DetachRequested;
 
     public void Open(PixelRect screen)
     {
@@ -175,6 +213,13 @@ internal sealed class FenceWindow : INativeWindow
         return HitTest(client);
     }
 
+    public int TabAt(PixelPoint screen)
+    {
+        if (_tabs.Length < 2 || _title <= 0) return -1;
+        var visual = Visual();
+        return FencePainter.TabIndex(visual.Width, _title, _tabs.Length, screen.X - visual.X, screen.Y - visual.Y);
+    }
+
     public bool CanScroll => !_model.RolledUp && _model.ScrollTotal > _model.ScrollVisible;
 
     public bool OverScroll(PixelPoint screen)
@@ -231,20 +276,57 @@ internal sealed class FenceWindow : INativeWindow
         public int Bottom;
     }
 
-    public void DragBegin(FenceEdge edge, PixelPoint screen)
+    public void DragBegin(FenceEdge edge, PixelPoint screen, bool fromDetach = false)
     {
         if (edge is FenceEdge.Miss or FenceEdge.Body || IsInteracting) return;
         _hit = edge;
         _startRect = Visual();
+        _dragScreen = _screen;
         _startCursor = screen;
+        _lastPoint = screen;
         _dragging = edge == FenceEdge.Title;
         _resizing = !_dragging;
+        _classified = !_dragging || _tabs.Length < 2;
+        _split = false;
+        _fromDetach = fromDetach;
+        _titleDrop = false;
         IsInteracting = true;
+    }
+
+    public void CancelDrag()
+    {
+        _dragging = false;
+        _resizing = false;
+        _classified = true;
+        _split = true;
+        _fromDetach = false;
+        _titleDrop = false;
+        IsInteracting = false;
     }
 
     public void DragMove(PixelPoint screen)
     {
-        if (!IsInteracting || _moving) return;
+        if (!IsInteracting || _moving || _split) return;
+        _lastPoint = screen;
+        if (_dragging && !_classified)
+        {
+            int sx = screen.X - _startCursor.X;
+            int sy = screen.Y - _startCursor.Y;
+            if (Math.Abs(sx) < ClassifySlop && Math.Abs(sy) < ClassifySlop) return;
+            int bandBottom = _startRect.Y + Math.Max(1, _title);
+            if (screen.Y < _startRect.Y || screen.Y >= bandBottom)
+            {
+                int index = FencePainter.TabIndex(_startRect.Width, Math.Max(1, _title), _tabs.Length, _startCursor.X - _startRect.X, _startCursor.Y - _startRect.Y);
+                if (index < 0) index = 0;
+                _split = true;
+                DetachRequested?.Invoke(index, screen);
+                return;
+            }
+
+            if (Math.Abs(sy) > Math.Abs(sx)) return;
+            _classified = true;
+        }
+
         int dx = screen.X - _startCursor.X;
         int dy = screen.Y - _startCursor.Y;
         var monitor = Monitors.FromRect(_startRect);
@@ -269,12 +351,25 @@ internal sealed class FenceWindow : INativeWindow
         }
     }
 
-    public void DragEnd()
+    public bool TakeTitleDrop(out PixelPoint point)
+    {
+        point = _dropPoint;
+        bool drop = _titleDrop;
+        _titleDrop = false;
+        return drop;
+    }
+
+    public void DragEnd(PixelPoint point, bool commitDrop)
     {
         if (!IsInteracting) return;
+        bool moved = _fromDetach || _startCursor.DistanceTo(point) >= ClassifySlop;
+        _titleDrop = commitDrop && _dragging && moved;
+        _dropPoint = point;
         var committed = _model.RolledUp ? _screen : Visual();
         _dragging = false;
         _resizing = false;
+        _fromDetach = false;
+        _classified = true;
         IsInteracting = false;
         BoundsChanged?.Invoke(committed, true);
     }
@@ -288,7 +383,7 @@ internal sealed class FenceWindow : INativeWindow
         RollupRequested?.Invoke();
     }
 
-    public void ShowContextMenu() => ShowMenu();
+    public void ShowContextMenu(PixelPoint point) => ShowMenu(point);
 
     public nint HandleMessage(nint hwnd, uint message, nuint wParam, nint lParam)
     {
@@ -440,7 +535,9 @@ internal sealed class FenceWindow : INativeWindow
             int total = _model.RolledUp ? 0 : _model.ScrollTotal;
             var color = FencePainter.Parse(_model.Color);
             if (_rested) color = FencePainter.Lighten(color);
-            FencePainter.Draw(graphics, visual.Width, visual.Height, color, _model.Title, _title, _corner, _model.ShowBorder, visible, total, _model.Scroll, _thumbFraction);
+            IReadOnlyList<string>? tabs = _tabs.Length > 1 ? _tabs.Select(tab => tab.Title).ToArray() : null;
+            int activeTab = Array.FindIndex(_tabs, tab => ReferenceEquals(tab, _model));
+            FencePainter.Draw(graphics, visual.Width, visual.Height, color, _model.Title, _title, _corner, _model.ShowBorder, visible, total, _model.Scroll, _thumbFraction, tabs, Math.Max(0, activeTab));
             if (hwnd == _hwnd)
             {
                 _drawnScroll = _model.RolledUp ? 0 : _model.Scroll;
@@ -490,7 +587,7 @@ internal sealed class FenceWindow : INativeWindow
         PInvoke.SetParent(hwnd, _host.Progman);
     }
 
-    private void ShowMenu()
+    private void ShowMenu(PixelPoint cursor)
     {
         var menu = new System.Windows.Forms.ContextMenuStrip();
         MenuLook.Prepare(menu);
@@ -512,7 +609,6 @@ internal sealed class FenceWindow : INativeWindow
         menu.Items.Add(keep);
         menu.Items.Add(Command(Phrases.Get("menu.portal"), () => PortalRequested?.Invoke()));
         menu.Items.Add(Command(Phrases.Get("menu.close"), () => CloseRequested?.Invoke()));
-        var cursor = CursorScreen();
         menu.Show(cursor.X, cursor.Y);
     }
 
@@ -627,12 +723,6 @@ internal sealed class FenceWindow : INativeWindow
         FenceEdge.Title => 32646,
         _ => 32512
     };
-
-    private static PixelPoint CursorScreen()
-    {
-        PInvoke.GetCursorPos(out var point);
-        return new PixelPoint(point.X, point.Y);
-    }
 
 }
 

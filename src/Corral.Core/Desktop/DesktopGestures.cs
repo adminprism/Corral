@@ -62,6 +62,7 @@ internal sealed class DesktopGestures : INativeWindow, IDisposable
     private bool _rightUpReady;
     private bool _replayRightClick;
     private FenceWindow? _menuWindow;
+    private PixelPoint _menuPoint;
     private bool _menuReady;
     private bool _scrollDrag;
     private bool _scrollReady;
@@ -85,7 +86,8 @@ internal sealed class DesktopGestures : INativeWindow, IDisposable
     public event Action<PixelRect>? FenceDrawn;
     public event Action? QuickHideToggle;
     public event Action<FenceWindow>? Rollup;
-    public event Action<FenceWindow>? MenuRequested;
+    public event Action<FenceWindow, PixelPoint>? MenuRequested;
+    public event Action<FenceWindow, int>? TabChosen;
 
     public event Action<string, PixelPoint, PixelPoint>? IconDropped;
 
@@ -104,6 +106,13 @@ internal sealed class DesktopGestures : INativeWindow, IDisposable
     public Action<Action>? Later { get; set; }
 
     public Action<PixelPoint>? Hover { get; set; }
+
+    public void Retarget(FenceWindow window)
+    {
+        _pointerWindow = window;
+        _pointerEdge = FenceEdge.Title;
+        _pointerActive = true;
+    }
 
     public void Install() => Reinstall();
 
@@ -301,6 +310,7 @@ internal sealed class DesktopGestures : INativeWindow, IDisposable
                 if (window != null && _start.DistanceTo(point) < ClickSlop)
                 {
                     _menuWindow = window;
+                    _menuPoint = _start;
                     _menuReady = true;
                     PostApply();
                 }
@@ -542,7 +552,7 @@ internal sealed class DesktopGestures : INativeWindow, IDisposable
             var window = _menuWindow;
             _menuWindow = null;
             if (window != null)
-                MenuRequested?.Invoke(window);
+                MenuRequested?.Invoke(window, _menuPoint);
         }
     }
 
@@ -578,7 +588,14 @@ internal sealed class DesktopGestures : INativeWindow, IDisposable
         var start = _pointerStart;
         _pointerActive = false;
         _pointerWindow = null;
-        window?.DragEnd();
+        window?.DragEnd(point, commitDrop: true);
+        if (window != null && edge == FenceEdge.Title && start.DistanceTo(point) < ClickSlop)
+        {
+            int tab = window.TabAt(start);
+            if (tab >= 0)
+                TabChosen?.Invoke(window, tab);
+        }
+
         if (window == null || edge != FenceEdge.Title || start.DistanceTo(point) >= DoubleClickSlop) return;
         if (time - _titleClickTime < PInvoke.GetDoubleClickTime() && _titleClickPoint.DistanceTo(point) < DoubleClickSlop)
         {
@@ -599,7 +616,7 @@ internal sealed class DesktopGestures : INativeWindow, IDisposable
         _pointerWindow = null;
         try
         {
-            window?.DragEnd();
+            window?.DragEnd(default, commitDrop: false);
         }
         catch (Exception exception)
         {

@@ -181,7 +181,7 @@
                     <TextBlock x:Name="LookHeading" Style="{StaticResource Heading}" Text="Appearance"/>
                     <TextBlock x:Name="ShapeLabel" Text="Corner shape"/>
                     <TextBlock x:Name="ShapeHint" Style="{StaticResource Hint}"
-                               Text="One shape for icon areas. Folder windows stay rectangular. Changes apply at once."/>
+                               Text="Settings apply one shape to every icon area. A theme in one area's Color and opacity window can set that area's own corners. Folder windows stay rectangular. Changes apply at once."/>
                     <RadioButton x:Name="RoundShape" GroupName="Corner" Tag="round" Content="Strongly rounded" Margin="0,0,0,4" Checked="ShapeClick"/>
                     <RadioButton x:Name="SoftShape" GroupName="Corner" Tag="soft" Content="Slightly rounded" Margin="0,0,0,4" Checked="ShapeClick"/>
                     <RadioButton x:Name="SquareShape" GroupName="Corner" Tag="square" Content="Square corners" Margin="0,0,0,12" Checked="ShapeClick"/>

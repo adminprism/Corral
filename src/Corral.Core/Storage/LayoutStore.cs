@@ -69,10 +69,14 @@ internal sealed class LayoutStore
 
         state.FreePositions = free;
         FillCorners(state.Fences, state.CornerStyle);
+        RepairGroups(state.Fences);
         if (state.Snapshots != null)
         {
             foreach (var snapshot in state.Snapshots)
+            {
                 FillCorners(snapshot.Fences, state.CornerStyle);
+                RepairGroups(snapshot.Fences);
+            }
         }
         return state;
     }
@@ -82,5 +86,55 @@ internal sealed class LayoutStore
         if (fences == null) return;
         foreach (var fence in fences)
             fence.Corner ??= corner;
+    }
+
+    // Пустая группа и группа из одной области — обычное окно. У остальных ровно одна активная вкладка.
+    private static void RepairGroups(IEnumerable<FenceModel>? fences)
+    {
+        if (fences == null) return;
+        var list = fences as IList<FenceModel> ?? fences.ToList();
+        foreach (var fence in list)
+        {
+            fence.GroupId ??= "";
+            if (fence.Kind == FenceKind.Icons) continue;
+            fence.GroupId = "";
+            fence.TabOrder = 0;
+            fence.TabActive = false;
+        }
+
+        foreach (var group in list.Where(fence => fence.Kind == FenceKind.Icons && fence.GroupId.Length > 0).GroupBy(fence => fence.GroupId))
+        {
+            var members = group.OrderBy(fence => fence.TabOrder).ThenBy(fence => fence.Id, StringComparer.Ordinal).ToList();
+            if (members.Count < 2)
+            {
+                ClearTab(members[0]);
+                continue;
+            }
+
+            int active = members.FindIndex(fence => fence.TabActive);
+            if (active < 0) active = 0;
+            var host = members[active];
+            bool keep = members.Exists(fence => fence.KeepVisible);
+            for (int index = 0; index < members.Count; index++)
+            {
+                var member = members[index];
+                member.TabOrder = index;
+                member.TabActive = index == active;
+                member.RolledUp = host.RolledUp;
+                member.KeepVisible = keep;
+                member.MonitorDevice = host.MonitorDevice;
+                member.X = host.X;
+                member.Y = host.Y;
+                member.Width = host.Width;
+                member.Height = host.Height;
+            }
+        }
+    }
+
+    private static void ClearTab(FenceModel fence)
+    {
+        fence.GroupId = "";
+        fence.TabOrder = 0;
+        fence.TabActive = false;
     }
 }

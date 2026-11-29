@@ -105,12 +105,12 @@ public static class Phrases
         ["settings.themes"] = ["Themes", "Темы", "Themen", "Temas", "Thèmes", "主题"],
         ["settings.themesHint"] =
         [
-            "Sets color, opacity, border, and corners for every area at once. Folder windows take the color and border and stay opaque and rectangular. Changing one of these later clears the highlight.",
-            "Сразу задаёт цвет, непрозрачность, рамку и углы всем областям. Окна папок берут цвет и рамку и остаются непрозрачными и прямоугольными. Если потом изменить что-то одно, подсветка гаснет.",
-            "Setzt Farbe, Deckkraft, Rahmen und Ecken für jeden Bereich auf einmal. Ordnerfenster übernehmen Farbe und Rahmen und bleiben undurchsichtig und rechteckig. Eine einzelne Änderung löscht die Markierung.",
-            "Fija a la vez color, opacidad, borde y esquinas de cada área. Las ventanas de carpeta toman el color y el borde y siguen opacas y rectangulares. Un cambio suelto apaga el resalte.",
-            "Fixe d’un coup couleur, opacité, bordure et coins de chaque zone. Les fenêtres de dossier prennent la couleur et la bordure et restent opaques et rectangulaires. Un changement isolé enlève la surbrillance.",
-            "一次设定每个区域的颜色、不透明度、边框和圆角。文件夹窗口只采用颜色和边框，并保持不透明且为矩形。之后单独改一项会取消高亮。"
+            "Sets color, opacity, border, and corners for every area at once. Folder windows take the color and border, not the opacity, and stay rectangular. Changing one of these later clears the highlight.",
+            "Сразу задаёт цвет, непрозрачность, рамку и углы всем областям. Окна папок берут цвет и рамку, но не непрозрачность, и остаются прямоугольными. Если потом изменить что-то одно, подсветка гаснет.",
+            "Setzt Farbe, Deckkraft, Rahmen und Ecken für jeden Bereich auf einmal. Ordnerfenster übernehmen Farbe und Rahmen, nicht die Deckkraft, und bleiben rechteckig. Eine einzelne Änderung löscht die Markierung.",
+            "Fija a la vez color, opacidad, borde y esquinas de cada área. Las ventanas de carpeta toman el color y el borde, no la opacidad, y siguen rectangulares. Un cambio suelto apaga el resalte.",
+            "Fixe d’un coup couleur, opacité, bordure et coins de chaque zone. Les fenêtres de dossier prennent la couleur et la bordure, pas l’opacité, et restent rectangulaires. Un changement isolé enlève la surbrillance.",
+            "一次设定每个区域的颜色、不透明度、边框和圆角。文件夹窗口只采用颜色和边框，不采用不透明度，并保持矩形。之后单独改一项会取消高亮。"
         ],
         ["theme.tide"] = ["Tide", "Прилив", "Gezeiten", "Marea", "Marée", "潮汐"],
         ["theme.grove"] = ["Grove", "Роща", "Hain", "Arboleda", "Bosquet", "树林"],

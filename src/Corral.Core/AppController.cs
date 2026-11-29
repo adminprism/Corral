@@ -267,7 +267,12 @@ public sealed class AppController
         });
         _gestures.QuickHideToggle += () => Post(_ => ToggleQuickHide());
         _gestures.Rollup += window => Post(_ => window.RequestRollup());
-        _gestures.MenuRequested += window => Post(_ => window.ShowContextMenu());
+        _gestures.MenuRequested += (window, point) => Post(_ =>
+        {
+            SelectTab(window, window.TabAt(point));
+            window.ShowContextMenu(point);
+        });
+        _gestures.TabChosen += (window, index) => SelectTab(window, index);
         _gestures.Install();
         _hotkey = new HotkeyWindow();
         _hotkey.Hotkey += id =>
@@ -280,7 +285,7 @@ public sealed class AppController
         {
             Monitors.Refresh();
             EnsureHost(force: true);
-            Relayout(grow: false);
+            Relayout(save: false);
         };
         _hotkey.Open();
         _tray = new TrayController();
@@ -288,7 +293,7 @@ public sealed class AppController
         EnsureHost(force: false);
         if (args.Any(arg => arg.Equals("--demo", StringComparison.OrdinalIgnoreCase)))
             CreateDemoFence();
-        Relayout(grow: true);
+        Relayout(save: true);
         if (_state.FadeWhenIdle)
             ApplyRest(CursorPoint());
         if (_dirty)
@@ -359,6 +364,7 @@ public sealed class AppController
         bool changed = false;
         foreach (var fence in _state.Fences)
         {
+            if (!_engine.IsWindow(fence)) continue;
             if (_state.QuickHidden && !fence.KeepVisible) continue;
             if (IsBusy(fence))
             {
@@ -371,7 +377,7 @@ public sealed class AppController
                 _autoLeave.Remove(fence.Id);
                 if (fence.RolledUp)
                 {
-                    fence.RolledUp = false;
+                    _engine.SetRolled(fence, false);
                     changed = true;
                 }
             }
@@ -493,7 +499,7 @@ public sealed class AppController
         if (hit == null || _engine == null) return;
         var fence = _state.Fences.FirstOrDefault(item => item.Id == hit.Value.Window.Id);
         if (fence == null || !fence.RolledUp || IsBusy(fence)) return;
-        fence.RolledUp = false;
+        _engine.SetRolled(fence, false);
         _autoLeave.Remove(fence.Id);
         Touch();
         if (fence.Kind == FenceKind.Icons)
@@ -520,9 +526,15 @@ public sealed class AppController
             if (now < due) continue;
             _autoLeave.Remove(id);
             var fence = _state.Fences.FirstOrDefault(item => item.Id == id);
-            if (fence == null || fence.RolledUp || IsBusy(fence)) continue;
+            if (fence == null || (_engine != null && !_engine.IsWindow(fence)))
+            {
+                _autoLeave.Remove(id);
+                continue;
+            }
+
+            if (fence.RolledUp || IsBusy(fence)) continue;
             if (_state.QuickHidden && !fence.KeepVisible) continue;
-            fence.RolledUp = true;
+            _engine?.SetRolled(fence, true);
             changed = true;
         }
 
@@ -630,7 +642,7 @@ public sealed class AppController
         }
     }
 
-    private void Relayout(bool grow)
+    private void Relayout(bool save)
     {
         if (_icons == null || _engine == null) return;
         _engine.SetMetrics(_icons.Metrics());
@@ -638,7 +650,7 @@ public sealed class AppController
         var moves = _engine.Plan(_cache, leftDown: false);
         SyncWindows();
         MoveIcons(moves);
-        if (grow) Touch();
+        if (save) Touch();
     }
 
     private void SyncWindows()
@@ -662,8 +674,17 @@ public sealed class AppController
             var screen = _engine.ScreenOf(fence);
             if (fence.Kind == FenceKind.Portal)
                 SyncPortal(fence, screen);
-            else
+            else if (_engine.IsWindow(fence))
                 SyncFence(fence, screen);
+        }
+
+        var hosts = _state.Fences.Where(fence => fence.Kind == FenceKind.Icons && _engine.IsWindow(fence)).Select(fence => fence.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var id in _fences.Keys.Where(id => !hosts.Contains(id)).ToArray())
+        {
+            var extra = _fences[id];
+            _fences.Remove(id);
+            if (_fences.Values.Any(other => ReferenceEquals(other, extra))) continue;
+            extra.Close();
         }
 
         _tray?.SetHidden(_state.QuickHidden);
@@ -675,54 +696,158 @@ public sealed class AppController
     private void SyncFence(FenceModel fence, PixelRect screen)
     {
         bool shown = !_state.QuickHidden || fence.KeepVisible;
+        var tabs = _engine!.TabsOf(fence);
         if (_fences.TryGetValue(fence.Id, out var bound) && !bound.Uses(fence))
         {
             bound.Close();
             _fences.Remove(fence.Id);
         }
 
-        if (!_fences.TryGetValue(fence.Id, out var window) || !window.IsAlive)
+        FenceWindow? window = null;
+        if (_fences.TryGetValue(fence.Id, out var keyed) && keyed.IsAlive && keyed.Hosts(fence))
+            window = keyed;
+        if (window == null)
+        {
+            foreach (var pair in _fences.ToArray())
+            {
+                if (!pair.Value.IsAlive || !tabs.Any(tab => pair.Value.Hosts(tab))) continue;
+                window = pair.Value;
+                if (pair.Key != fence.Id) _fences.Remove(pair.Key);
+                break;
+            }
+        }
+
+        if (window == null || !window.IsAlive)
         {
             window?.Close();
             window = new FenceWindow(_host, fence);
+            window.Bind(fence, tabs);
             window.UseCorner(fence.Corner ?? _state.CornerStyle);
-            window.BoundsChanged += (rect, final) => OnFenceBounds(fence, rect, final);
-            window.RollupRequested += () =>
-            {
-                fence.RolledUp = !fence.RolledUp;
-                Touch();
-                Relayout(false);
-            };
-            window.CloseRequested += () =>
-            {
-                window.Close();
-                _fences.Remove(fence.Id);
-                _engine?.Close(fence);
-                Touch();
-                Relayout(false);
-            };
-            window.RenameRequested += () => Rename(fence, window);
-            window.StyleRequested += () => Style(fence, window);
-            window.SortRequested += mode =>
-            {
-                fence.Sort = mode;
-                Touch();
-                Relayout(false);
-            };
-            window.KeepVisibleRequested += () => ToggleKeep(fence);
-            window.PortalRequested += CreatePortal;
+            WireFence(window);
             if (!shown) window.SetVisible(false);
             window.Open(screen);
-            _fences[fence.Id] = window;
         }
         else
         {
+            window.Bind(fence, tabs);
             window.UseCorner(fence.Corner ?? _state.CornerStyle);
             if (shown && !window.IsInteracting && !window.Matches(screen, fence.RolledUp))
                 window.ShowAt(screen);
         }
 
+        _fences[fence.Id] = window;
         window.SetVisible(shown);
+    }
+
+    private void WireFence(FenceWindow window)
+    {
+        window.BoundsChanged += (rect, final) => OnIconBounds(window, rect, final);
+        window.RollupRequested += () =>
+        {
+            if (_engine == null) return;
+            _engine.SetRolled(window.Active, !window.Active.RolledUp);
+            Touch();
+            Relayout(false);
+        };
+        window.CloseRequested += () => CloseFenceWindow(window);
+        window.RenameRequested += () => Rename(window.Active, window);
+        window.StyleRequested += () => Style(window.Active, window);
+        window.SortRequested += mode =>
+        {
+            window.Active.Sort = mode;
+            Touch();
+            Relayout(false);
+        };
+        window.KeepVisibleRequested += () => ToggleKeep(window.Active);
+        window.PortalRequested += CreatePortal;
+        window.DetachRequested += (index, point) => DetachTab(window, index, point);
+    }
+
+    private void OnIconBounds(FenceWindow window, PixelRect rect, bool final)
+    {
+        if (_engine == null) return;
+        var fence = window.Active;
+        if (final && window.TakeTitleDrop(out var drop) && PortalAt(drop) == null && _engine.TitleHostAt(drop, fence) is FenceModel target)
+        {
+            _engine.SetAdjusting(fence.Id, false);
+            _engine.Join(fence, target);
+            Touch();
+            Relayout(false);
+            return;
+        }
+
+        OnFenceBounds(fence, rect, final);
+    }
+
+    private void SelectTab(FenceWindow window, int index)
+    {
+        if (_engine == null) return;
+        var tabs = window.Tabs;
+        if ((uint)index >= (uint)tabs.Count || ReferenceEquals(tabs[index], window.Active)) return;
+        _engine.Activate(tabs[index]);
+        Touch();
+        Relayout(false);
+    }
+
+    private void DetachTab(FenceWindow window, int index, PixelPoint point)
+    {
+        if (_engine == null) return;
+        var tabs = window.Tabs;
+        if ((uint)index >= (uint)tabs.Count || tabs.Count < 2) return;
+        var tab = tabs[index];
+        var origin = window.DragScreen;
+        window.CancelDrag();
+        _engine.SetScreen(window.Active, origin);
+        _engine.Detach(tab);
+        var stay = _engine.TabsOf(tabs.First(item => !ReferenceEquals(item, tab))).First(item => string.IsNullOrEmpty(item.GroupId) || item.TabActive);
+        window.Bind(stay, _engine.TabsOf(stay));
+        foreach (var id in _fences.Where(pair => ReferenceEquals(pair.Value, window)).Select(pair => pair.Key).ToArray())
+            _fences.Remove(id);
+        _fences[stay.Id] = window;
+        window.ShowAt(_engine.ScreenOf(stay));
+        var monitor = Monitors.FromPoint(point);
+        int title = IconGrid.TitleHeight(monitor.Dpi);
+        var placed = Monitors.Clamp(
+            new PixelRect(point.X - origin.Width / 2, point.Y - title / 2, origin.Width, origin.Height),
+            monitor.Work,
+            IconGrid.MinWidth,
+            IconGrid.MinHeight(monitor.Dpi));
+        _engine.SetScreen(tab, placed);
+        Touch();
+        Relayout(false);
+        if (_fences.TryGetValue(tab.Id, out var born) && born.IsAlive && !ReferenceEquals(born, window))
+        {
+            born.DragBegin(FenceEdge.Title, point, fromDetach: true);
+            _gestures?.Retarget(born);
+        }
+    }
+
+    private void CloseFenceWindow(FenceWindow window)
+    {
+        if (_engine == null) return;
+        var fence = window.Active;
+        var rest = _engine.TabsOf(fence).Where(item => !ReferenceEquals(item, fence)).ToList();
+        if (rest.Count > 0 && _icons != null)
+            MoveIcons(_engine.ReleaseIcons(fence, _icons.Snapshot()));
+        _engine.Close(fence);
+        if (rest.Count == 0)
+        {
+            window.Close();
+            foreach (var id in _fences.Where(pair => ReferenceEquals(pair.Value, window)).Select(pair => pair.Key).ToArray())
+                _fences.Remove(id);
+        }
+        else
+        {
+            var stay = _engine.TabsOf(rest[0]).First(item => string.IsNullOrEmpty(item.GroupId) || item.TabActive);
+            window.CancelDrag();
+            window.Bind(stay, _engine.TabsOf(stay));
+            foreach (var id in _fences.Where(pair => ReferenceEquals(pair.Value, window)).Select(pair => pair.Key).ToArray())
+                _fences.Remove(id);
+            _fences[stay.Id] = window;
+        }
+
+        Touch();
+        Relayout(false);
     }
 
     private void SyncPortal(FenceModel fence, PixelRect screen)
@@ -846,7 +971,8 @@ public sealed class AppController
 
     private void ToggleKeep(FenceModel fence)
     {
-        fence.KeepVisible = !fence.KeepVisible;
+        if (_engine == null) return;
+        _engine.SetKeep(fence, !fence.KeepVisible);
         Touch();
         Relayout(false);
     }
@@ -897,12 +1023,22 @@ public sealed class AppController
 
             bool busy = _fences.TryGetValue(fence.Id, out var window) && window.IsInteracting;
             bool rested = _state.FadeWhenIdle && !busy && !string.Equals(_awakeId, fence.Id, StringComparison.Ordinal);
+            var tabs = _engine.TabsOf(fence);
+            IReadOnlyList<string>? captions = tabs.Count > 1 ? tabs.Select(item => item.Title).ToArray() : null;
+            int activeTab = 0;
+            for (int index = 0; index < tabs.Count; index++)
+            {
+                if (ReferenceEquals(tabs[index], fence) || tabs[index].TabActive) activeTab = index;
+            }
+
             overlay.Update(
                 _engine.VisualRect(fence),
                 fence,
                 fence.Corner ?? _state.CornerStyle,
                 rested,
-                _engine.PeekOf(fence, _cache));
+                _engine.PeekOf(fence, _cache),
+                captions,
+                activeTab);
         }
 
         foreach (var id in _overlays.Keys.Where(id => !alive.Contains(id)).ToArray())
