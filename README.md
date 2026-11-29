@@ -1,7 +1,5 @@
 Corral is a free replacement for Stardock Fences. It keeps the real Windows 11 desktop icons inside translucent areas.
 
-**Version 1.0.1.** A rolled-up icon area opens when a file or shortcut is dragged onto its title. Dragging a window does not open it.
-
 **Download:** [Corral-Setup.exe](https://github.com/adminprism/Corral/releases/download/v1.0.1/Corral-Setup.exe)
 
 The installer is attached to [release v1.0.1](https://github.com/adminprism/Corral/releases/tag/v1.0.1). It is not stored in the source tree.
@@ -52,3 +50,7 @@ dotnet publish src/Corral/Corral.csproj -c Release -r win-x64 --self-contained t
 If `iscc` is already on PATH, the second command can be `iscc installer/Corral.iss`.
 
 The built installer is `installer/output/Corral-Setup.exe`.
+
+## Updates
+
+**1.0.1.** A rolled-up icon area opens when a file or shortcut is dragged onto its title. Dragging a window does not open it.
