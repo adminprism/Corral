@@ -290,6 +290,23 @@ internal sealed class LayoutEngine
         return Place(icons);
     }
 
+    public Dictionary<string, PixelPoint> Reveal(FenceModel fence, IReadOnlyList<DesktopIcon> icons)
+    {
+        var none = new Dictionary<string, PixelPoint>(StringComparer.OrdinalIgnoreCase);
+        if (fence.Kind != FenceKind.Icons || fence.RolledUp || icons.Count == 0) return none;
+        var current = icons.ToDictionary(icon => icon.Key, StringComparer.OrdinalIgnoreCase);
+        var moves = new Dictionary<string, PixelPoint>(StringComparer.OrdinalIgnoreCase);
+        int parked = 0;
+        GridFence(fence, current, moves, ref parked);
+        foreach (var icon in icons)
+        {
+            if (_downPositions.TryGetValue(icon.Key, out var start) && start.DistanceTo(icon.Position) >= DragThreshold)
+                moves.Remove(icon.Key);
+        }
+
+        return Changed(current, moves);
+    }
+
     public Dictionary<string, PixelPoint> Place(IReadOnlyList<DesktopIcon> icons)
     {
         var current = icons.ToDictionary(icon => icon.Key, StringComparer.OrdinalIgnoreCase);

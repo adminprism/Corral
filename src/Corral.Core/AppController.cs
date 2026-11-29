@@ -498,7 +498,16 @@ public sealed class AppController
         Touch();
         if (_fences.TryGetValue(fence.Id, out var window))
             window.ShowAt(_engine.ScreenOf(fence));
+        if (fence.Kind == FenceKind.Icons)
+            RevealFence(fence);
         if (_peeking) RefreshPeek();
+    }
+
+    private void RevealFence(FenceModel fence)
+    {
+        if (_icons == null || _engine == null) return;
+        RefreshIcons();
+        if (MoveIcons(_engine.Reveal(fence, _cache))) Touch();
     }
 
     private void ExpireAutoRoll()
