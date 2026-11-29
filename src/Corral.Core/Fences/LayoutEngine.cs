@@ -285,6 +285,7 @@ internal sealed class LayoutEngine
                 fence.Icons.RemoveAll(key => !alive.Contains(key));
         }
 
+        ReleaseOwnShortcut(icons);
         AdoptNew(icons);
         return Place(icons);
     }
@@ -483,10 +484,56 @@ internal sealed class LayoutEngine
             Log.Info($"Ярлык «{icon.Name}» помещён в «{target.Title}».");
     }
 
+    private void ReleaseOwnShortcut(IReadOnlyList<DesktopIcon> icons)
+    {
+        foreach (var icon in icons)
+        {
+            if (!IsOwnShortcut(icon)) continue;
+            foreach (var fence in IconFences())
+                ForgetIcon(fence.Icons, icon.Key);
+            _seen.Add(icon.Key);
+        }
+    }
+
+    private static bool IsOwnShortcut(DesktopIcon icon)
+    {
+        var path = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(path)) return false;
+        if (string.Equals(icon.Key, path, StringComparison.OrdinalIgnoreCase)) return true;
+        if (!icon.Key.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!icon.Key.EndsWith("\\Corral.lnk", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(icon.Name, "Corral", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var target = ShortcutTarget(icon.Key);
+        return target != null && string.Equals(target, path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ShortcutTarget(string path)
+    {
+        try
+        {
+            var type = Type.GetTypeFromProgID("WScript.Shell");
+            if (type == null) return null;
+            dynamic shell = Activator.CreateInstance(type)!;
+            dynamic shortcut = shell.CreateShortcut(path);
+            return shortcut.TargetPath as string;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private void AdoptNew(IReadOnlyList<DesktopIcon> icons)
     {
         foreach (var icon in icons)
         {
+            if (IsOwnShortcut(icon))
+            {
+                _seen.Add(icon.Key);
+                continue;
+            }
+
             if (_seen.Contains(icon.Key) || OwnerOf(icon.Key) != null) continue;
             var inside = FenceAt(Center(icon.Position), iconOnly: true);
             var fence = inside ?? RuleFence(icon);
