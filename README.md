@@ -8,6 +8,16 @@ The installer is attached to [release v1.0.0](https://github.com/adminprism/Corr
 
 ![The Programs area expanded](docs/images/areas-open.png)
 
+## Features
+
+A folder window shows a real folder on the desktop. Create one from the tray with New folder window.
+
+Areas have twelve themes: Tide, Grove, Amber, Dusk, Slate, Berry, Ink, Lagoon, Moss, Clay, Night, and Plum. Color, corners, border, and opacity can also be chosen for a single area. The dark theme changes the program windows and leaves area colors as they are.
+
+Layouts place the areas on the monitor under the pointer: Right, Left, Top and bottom, and Four corners. Save layout… stores a named arrangement for later.
+
+Ctrl+Alt+D shows the areas above other windows. Escape puts them back. A rolled-up area shows its title. An open area shows its icons and their names. Clicks pass through that picture. Folder windows are raised for real, so you can use them.
+
 ## Install
 
 Corral needs 64-bit Windows 11. A separate .NET install is not required.
@@ -22,7 +32,7 @@ The installer does not turn on startup. The “Start with Windows” checkbox in
 
 ## Use
 
-The Corral icon sits next to the clock. Right-click it for a new area, a folder window, hiding the windows, layouts, settings, and the guide.
+The Corral icon sits next to the clock. Right-click it for a new area, a new folder window, hiding the windows, layouts, settings, and the guide.
 
 You can also create an area by right-dragging on empty desktop. A short right-click opens the Windows desktop menu.
 
