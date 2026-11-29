@@ -11,6 +11,7 @@ internal sealed class LayoutEngine
     private readonly HashSet<string> _adjusting = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _carried = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PixelPoint> _hold = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string?> _shortcutTargets = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, PixelPoint> _downPositions = new(StringComparer.OrdinalIgnoreCase);
     private bool _leftWasDown;
     private bool _dropReady;
@@ -285,7 +286,6 @@ internal sealed class LayoutEngine
                 fence.Icons.RemoveAll(key => !alive.Contains(key));
         }
 
-        ReleaseOwnShortcut(icons);
         AdoptNew(icons);
         return Place(icons);
     }
@@ -484,18 +484,7 @@ internal sealed class LayoutEngine
             Log.Info($"Ярлык «{icon.Name}» помещён в «{target.Title}».");
     }
 
-    private void ReleaseOwnShortcut(IReadOnlyList<DesktopIcon> icons)
-    {
-        foreach (var icon in icons)
-        {
-            if (!IsOwnShortcut(icon)) continue;
-            foreach (var fence in IconFences())
-                ForgetIcon(fence.Icons, icon.Key);
-            _seen.Add(icon.Key);
-        }
-    }
-
-    private static bool IsOwnShortcut(DesktopIcon icon)
+    private bool IsOwnShortcut(DesktopIcon icon)
     {
         var path = Environment.ProcessPath;
         if (string.IsNullOrEmpty(path)) return false;
@@ -504,7 +493,12 @@ internal sealed class LayoutEngine
         if (!icon.Key.EndsWith("\\Corral.lnk", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(icon.Name, "Corral", StringComparison.OrdinalIgnoreCase))
             return false;
-        var target = ShortcutTarget(icon.Key);
+        if (!_shortcutTargets.TryGetValue(icon.Key, out var target))
+        {
+            target = ShortcutTarget(icon.Key);
+            _shortcutTargets[icon.Key] = target;
+        }
+
         return target != null && string.Equals(target, path, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -528,6 +522,8 @@ internal sealed class LayoutEngine
     {
         foreach (var icon in icons)
         {
+            // Свой ярлык не кладём в Programs сами: свёрнутая область уносит его за край.
+            // Перетаскиванием в область его положить можно.
             if (IsOwnShortcut(icon))
             {
                 _seen.Add(icon.Key);
