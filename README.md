@@ -1,40 +1,42 @@
-Corral keeps the real Windows 11 desktop icons inside translucent areas. Download `Corral-Setup.exe` from the Releases page of this repository, run it, and open Corral from the Start menu.
+Corral keeps the real Windows 11 desktop icons inside translucent areas.
 
-![Области на рабочем столе](docs/images/areas.png)
+**Download:** [Corral-Setup.exe](https://github.com/adminprism/Corral/releases/download/v1.0.0/Corral-Setup.exe)
 
-![Заголовки Programs, Documents и Trading](docs/images/areas-top.png)
+The installer is attached to [release v1.0.0](https://github.com/adminprism/Corral/releases/tag/v1.0.0). It is not stored in the source tree.
 
-![Развёрнутая область Programs](docs/images/areas-open.png)
+![Rolled-up areas on the desktop](docs/images/areas.png)
 
-## Установка
+![The Programs area expanded](docs/images/areas-open.png)
 
-Нужна 64-битная Windows 11. Отдельный .NET ставить не нужно.
+## Install
 
-1. Скачайте `Corral-Setup.exe` со страницы Releases.
-2. Запустите его. Права администратора не нужны: программа ставится в `%LocalAppData%\Programs\Corral`.
-3. В меню «Пуск» появляется ярлык Corral.
+Corral needs 64-bit Windows 11. A separate .NET install is not required.
 
-Удаление — через «Параметры → Приложения». Файлы программы удаляются, а раскладка в `%AppData%\Corral` остаётся.
+1. Download [Corral-Setup.exe](https://github.com/adminprism/Corral/releases/download/v1.0.0/Corral-Setup.exe).
+2. Run it. Administrator rights are not required. The program is installed to `%LocalAppData%\Programs\Corral`.
+3. Open Corral from the Start menu.
 
-Установщик не включает автозапуск. Его задаёт флажок «Запускать вместе с Windows» в настройках, и он записывается только после кнопки «Готово».
+Uninstall it from Settings, Apps. The program files are removed. The saved layout in `%AppData%\Corral` stays.
 
-## Как пользоваться
+The installer does not turn on startup. The “Start with Windows” checkbox in Settings does that, and it is saved only when you click Done.
 
-Значок Corral находится у часов. Правый щелчок по нему открывает меню: новая область, окно папки, скрытие окон, раскладки, настройки и руководство.
+## Use
 
-Новую область можно создать и правым жестом по пустому столу. Короткий щелчок правой кнопкой открывает меню Windows.
+The Corral icon sits next to the clock. Right-click it for a new area, a folder window, hiding the windows, layouts, settings, and the guide.
 
-В настройках сразу применяются темы, цвет, углы, рамка, непрозрачность, сворачивание, осветление, язык и тёмная тема. Тёмная тема меняет окна программы и не меняет цвет областей.
+You can also create an area by right-dragging on empty desktop. A short right-click opens the Windows desktop menu.
 
-## Сборка из исходников
+Themes, color, corners, border, opacity, roll-up, fade, language, and the dark theme apply at once. The dark theme changes the program windows and does not change area colors.
 
-Нужны .NET SDK 8 и Inno Setup 6.
+## Build from source
+
+You need the .NET 8 SDK and Inno Setup 6.
 
 ```
 dotnet publish src/Corral/Corral.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer/Corral.iss
 ```
 
-Если `iscc` уже есть в PATH, вторая команда может быть просто `iscc installer/Corral.iss`.
+If `iscc` is already on PATH, the second command can be `iscc installer/Corral.iss`.
 
-Готовый установщик появляется в `installer/output/Corral-Setup.exe`.
+The built installer is `installer/output/Corral-Setup.exe`.
