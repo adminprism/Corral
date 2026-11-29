@@ -1,4 +1,6 @@
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using Corral.Models;
 using Corral.Ui;
 
 namespace Corral.Tray;
@@ -127,13 +129,53 @@ internal sealed class TrayController : IDisposable
 
     private static Icon CreateIcon()
     {
-        var path = Environment.ProcessPath;
-        if (!string.IsNullOrEmpty(path))
+        try
         {
-            using var file = new Icon(path, 32, 32);
-            return (Icon)file.Clone();
+            var path = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(path))
+            {
+                var extracted = Icon.ExtractAssociatedIcon(path);
+                if (extracted != null) return extracted;
+            }
+        }
+        catch (ArgumentException)
+        {
         }
 
-        return SystemIcons.Application;
+        return DrawMark();
     }
+
+    private static Icon DrawMark()
+    {
+        using var bitmap = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var graphics = Graphics.FromImage(bitmap))
+        {
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            graphics.Clear(Color.Transparent);
+            using var pen = new Pen(ColorTranslator.FromHtml(FenceLimits.DefaultColor), 4.5f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            graphics.DrawLine(pen, 7, 6, 7, 26);
+            graphics.DrawLine(pen, 7, 6, 26, 6);
+            graphics.DrawLine(pen, 7, 26, 26, 26);
+        }
+
+        nint handle = bitmap.GetHicon();
+        try
+        {
+            using var borrowed = Icon.FromHandle(handle);
+            return (Icon)borrowed.Clone();
+        }
+        finally
+        {
+            DestroyIcon(handle);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool DestroyIcon(nint handle);
 }
