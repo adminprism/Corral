@@ -8,8 +8,8 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\Corral
 DefaultGroupName=Corral
-DisableDirPage=yes
 DisableProgramGroupPage=yes
+AlwaysShowDirOnReadyPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -21,8 +21,11 @@ WizardStyle=modern
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=no
 
+[Tasks]
+Name: starticon; Description: "Create a Start menu shortcut"; Flags: unchecked
+
 [Files]
 Source: "..\src\Corral\bin\x64\Release\net8.0-windows\win-x64\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Corral"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autoprograms}\Corral"; Filename: "{app}\{#MyAppExeName}"; Tasks: starticon
