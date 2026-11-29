@@ -32,7 +32,9 @@ Corral keeps the real Windows 11 desktop icons inside translucent areas. Downloa
 
 ```
 dotnet publish src/Corral/Corral.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64
-iscc installer/Corral.iss
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer/Corral.iss
 ```
+
+Если `iscc` уже есть в PATH, вторая команда может быть просто `iscc installer/Corral.iss`.
 
 Готовый установщик появляется в `installer/output/Corral-Setup.exe`.
