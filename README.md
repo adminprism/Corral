@@ -4,7 +4,7 @@ Corral keeps the real Windows 11 desktop icons inside translucent areas. Downloa
 
 ![Заголовки Programs, Documents и Trading](docs/images/areas-top.png)
 
-![Области Trading, AI и WEB](docs/images/areas-right.png)
+![Развёрнутая область Programs](docs/images/areas-open.png)
 
 ## Установка
 
