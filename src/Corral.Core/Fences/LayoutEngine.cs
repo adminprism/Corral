@@ -304,6 +304,13 @@ internal sealed class LayoutEngine
                 moves.Remove(icon.Key);
         }
 
+        // Лишние значки уже спрятаны общим рядом Place. Новый ряд с нуля совпал бы с чужими.
+        foreach (var key in moves.Keys.Where(key => Monitors.IsOffScreen(moves[key])).ToArray())
+        {
+            moves.Remove(key);
+            _hold.Remove(key);
+        }
+
         return Changed(current, moves);
     }
 
@@ -513,10 +520,13 @@ internal sealed class LayoutEngine
         if (!_shortcutTargets.TryGetValue(icon.Key, out var target))
         {
             target = ShortcutTarget(icon.Key);
-            _shortcutTargets[icon.Key] = target;
+            if (target != null)
+                _shortcutTargets[icon.Key] = target;
         }
 
-        return target != null && string.Equals(target, path, StringComparison.OrdinalIgnoreCase);
+        // Непрочитанный ярлык с именем Corral не отправляем в Programs: иначе он спрячется за краем.
+        if (target == null) return true;
+        return string.Equals(target, path, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? ShortcutTarget(string path)

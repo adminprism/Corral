@@ -496,10 +496,10 @@ public sealed class AppController
         fence.RolledUp = false;
         _autoLeave.Remove(fence.Id);
         Touch();
-        if (_fences.TryGetValue(fence.Id, out var window))
-            window.ShowAt(_engine.ScreenOf(fence));
         if (fence.Kind == FenceKind.Icons)
             RevealFence(fence);
+        if (_fences.TryGetValue(fence.Id, out var window))
+            window.ShowAt(_engine.ScreenOf(fence));
         if (_peeking) RefreshPeek();
     }
 

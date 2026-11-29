@@ -32,7 +32,7 @@ The installer does not turn on startup. The “Start with Windows” checkbox in
 
 ## Use
 
-The Corral icon sits next to the clock. Right-click it for a new area, a new folder window, hiding the windows, layouts, settings, and the guide.
+The Corral icon sits next to the clock. Right-click it for a new area, a new folder window, hiding the windows, layouts, settings, and the Manual.
 
 You can also create an area by right-dragging on empty desktop. A short right-click opens the Windows desktop menu.
 
