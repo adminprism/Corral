@@ -107,6 +107,9 @@ internal sealed class DesktopGestures : INativeWindow, IDisposable
 
     public Action<PixelPoint>? Hover { get; set; }
 
+    public bool IsIconDrag(PixelPoint point) =>
+        _pressedIcon != null && _pressedIconAt.DistanceTo(point) >= LayoutEngine.DragThreshold;
+
     public void Retarget(FenceWindow window)
     {
         _pointerWindow = window;
@@ -257,7 +260,9 @@ internal sealed class DesktopGestures : INativeWindow, IDisposable
                 _pressedIconPos = point;
                 if (_pressedIcon != null && IconPosition?.Invoke(_pressedIcon) is PixelPoint iconPos)
                     _pressedIconPos = iconPos;
-                if (OnDesktop(point))
+                if (!OnDesktop(point))
+                    _pressedIcon = null;
+                else
                 {
                     _captureDown = true;
                     PostApply();

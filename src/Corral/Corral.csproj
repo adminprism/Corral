@@ -9,6 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Corral.ico</ApplicationIcon>
     <AssemblyName>Corral</AssemblyName>
+    <Version>1.0.1</Version>
     <RootNamespace>Corral</RootNamespace>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>

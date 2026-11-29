@@ -351,7 +351,8 @@ public sealed class AppController
         bool held = (PInvoke.GetAsyncKeyState(0x01) & 0x8000) != 0;
         if (held)
         {
-            ExpandRolled(point);
+            if (_gestures != null && _gestures.IsIconDrag(point))
+                ExpandRolled(point);
             _autoLeave.Clear();
         }
 
