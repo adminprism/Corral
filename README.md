@@ -24,7 +24,7 @@ Corral needs 64-bit Windows 11. A separate .NET install is not required.
 
 1. Download [Corral-Setup.exe](https://github.com/adminprism/Corral/releases/download/v1.0.0/Corral-Setup.exe).
 2. Run it. Administrator rights are not required. Choose the disk and folder. The suggested folder is `%LocalAppData%\Programs\Corral`.
-3. Check “Create a Start menu shortcut” if you want a Corral shortcut in the Start menu. The shortcut is created only when that box is checked.
+3. Check “Create a desktop shortcut” to put a Corral icon on the desktop. Check “Create a Start menu shortcut” for the Start menu. Each shortcut is created only when its box is checked.
 
 Uninstall it from Settings, Apps. The program files are removed. The saved layout in `%AppData%\Corral` stays.
 
