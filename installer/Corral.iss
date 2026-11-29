@@ -1,0 +1,28 @@
+#define MyAppName "Corral"
+#define MyAppVersion "1.0.0"
+#define MyAppExeName "Corral.exe"
+
+[Setup]
+AppId={{B7E2C4A1-9D0F-4E6B-8C31-5A2F7D6E4B10}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+DefaultDirName={localappdata}\Programs\Corral
+DefaultGroupName=Corral
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=output
+OutputBaseFilename=Corral-Setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+UninstallDisplayIcon={app}\{#MyAppExeName}
+CloseApplications=no
+
+[Files]
+Source: "..\src\Corral\bin\x64\Release\net8.0-windows\win-x64\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\Corral"; Filename: "{app}\{#MyAppExeName}"
