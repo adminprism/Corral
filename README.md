@@ -1,4 +1,4 @@
-Corral keeps the real Windows 11 desktop icons inside translucent areas.
+Corral is a free replacement for Stardock Fences. It keeps the real Windows 11 desktop icons inside translucent areas.
 
 **Download:** [Corral-Setup.exe](https://github.com/adminprism/Corral/releases/download/v1.0.0/Corral-Setup.exe)
 
