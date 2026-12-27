@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using Corral.Fences;
 using Corral.Models;
 using Corral.Ui;
 
@@ -34,6 +35,7 @@ internal sealed class TrayController : IDisposable
     public event Action<string>? LoadSnapshot;
     public event Action? RestoreOriginal;
     public event Action? Settings;
+    public event Action? Rules;
     public event Action? Exit;
 
     public IReadOnlyList<string> Snapshots { get; set; } = [];
@@ -71,6 +73,7 @@ internal sealed class TrayController : IDisposable
         }
 
         _icon.Visible = false;
+        _icon.Icon?.Dispose();
         _icon.Dispose();
         _menu.Dispose();
     }
@@ -85,17 +88,17 @@ internal sealed class TrayController : IDisposable
         }
 
         MenuLook.Apply(_menu);
-        _menu.Items.Clear();
+        while (_menu.Items.Count > 0) _menu.Items[^1].Dispose();
         Item(Phrases.Get("menu.newArea"), () => NewFence?.Invoke());
         Item(Phrases.Get("menu.newPortal"), () => NewPortal?.Invoke());
         _menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         Item(Phrases.Get(_hidden ? "menu.showWindows" : "menu.hideWindows"), () => ToggleHide?.Invoke());
         var layouts = new System.Windows.Forms.ToolStripMenuItem(Phrases.Get("menu.layouts"));
         MenuLook.Pad(layouts);
-        layouts.DropDownItems.Add(Choice(Phrases.Get("menu.right"), () => Preset?.Invoke("right")));
-        layouts.DropDownItems.Add(Choice(Phrases.Get("menu.left"), () => Preset?.Invoke("left")));
-        layouts.DropDownItems.Add(Choice(Phrases.Get("menu.topBottom"), () => Preset?.Invoke("top-bottom")));
-        layouts.DropDownItems.Add(Choice(Phrases.Get("menu.corners"), () => Preset?.Invoke("corners")));
+        layouts.DropDownItems.Add(Choice(Phrases.Get("menu.right"), () => Preset?.Invoke(LayoutPresets.Right)));
+        layouts.DropDownItems.Add(Choice(Phrases.Get("menu.left"), () => Preset?.Invoke(LayoutPresets.Left)));
+        layouts.DropDownItems.Add(Choice(Phrases.Get("menu.topBottom"), () => Preset?.Invoke(LayoutPresets.TopBottom)));
+        layouts.DropDownItems.Add(Choice(Phrases.Get("menu.corners"), () => Preset?.Invoke(LayoutPresets.Corners)));
         layouts.DropDownItems.Add(new System.Windows.Forms.ToolStripSeparator());
         MenuLook.Apply(layouts.DropDown);
         layouts.DropDownItems.Add(Choice(Phrases.Get("menu.saveLayout"), () => SaveSnapshot?.Invoke()));
@@ -108,6 +111,7 @@ internal sealed class TrayController : IDisposable
         _menu.Items.Add(layouts);
         _menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         Item(Phrases.Get("menu.restore"), () => RestoreOriginal?.Invoke());
+        Item(Phrases.Get("menu.rules"), () => Rules?.Invoke());
         Item(Phrases.Get("menu.settings"), () => Settings?.Invoke());
         Item(Phrases.Get("menu.guide"), ShowGuide);
         Item(Phrases.Get("menu.exit"), () => Exit?.Invoke());

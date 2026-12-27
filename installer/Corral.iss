@@ -1,11 +1,15 @@
 #define MyAppName "Corral"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.1.0"
 #define MyAppExeName "Corral.exe"
 
 [Setup]
 AppId={{B7E2C4A1-9D0F-4E6B-8C31-5A2F7D6E4B10}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoProductVersion={#MyAppVersion}.0
+VersionInfoTextVersion={#MyAppVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\Corral
 DefaultGroupName=Corral
 DisableProgramGroupPage=yes

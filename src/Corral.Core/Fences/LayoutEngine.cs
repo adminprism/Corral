@@ -7,11 +7,13 @@ namespace Corral.Fences;
 internal sealed class LayoutEngine
 {
     private readonly AppState _state;
+    private readonly TabGroups _tabs;
     private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _adjusting = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _carried = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, PixelPoint> _hold = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string?> _shortcutTargets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FenceModel, AreaPlan> _plans = new();
+    private readonly ShortcutCache _shortcuts = new();
+    private readonly IconRecovery _recovery;
     private Dictionary<string, PixelPoint> _downPositions = new(StringComparer.OrdinalIgnoreCase);
     private bool _leftWasDown;
     private bool _dropReady;
@@ -21,13 +23,25 @@ internal sealed class LayoutEngine
     internal const int DragThreshold = 12;
     internal const int DragGroup = 32;
 
-    private IconMetrics _metrics = new(75, 101, 48);
+    public LayoutEngine(AppState state)
+    {
+        _state = state;
+        _tabs = new TabGroups(state);
+        _recovery = new IconRecovery(state, () => _state.Fences.Where(IsShown).Select(VisualRect));
+    }
 
-    public LayoutEngine(AppState state) => _state = state;
+    public event Action? MembershipChanged;
+    public bool TracksHover => _state.FadeWhenIdle || _state.AutoRollup;
 
-    public bool QuickHidden => _state.QuickHidden;
+    public void SetMetrics(IconMetrics metrics) => _recovery.Metrics = metrics;
 
-    public void SetMetrics(IconMetrics metrics) => _metrics = metrics;
+    public void ForgetMetadata(string? path)
+    {
+        _shortcuts.Invalidate(path);
+        foreach (var fence in IconFences())
+            if (fence.Sort is SortMode.Size or SortMode.Date && _plans.TryGetValue(fence, out var plan) &&
+                (path == null || plan.ContainsPath(path))) _plans.Remove(fence);
+    }
 
     public void MarkSeen(IEnumerable<DesktopIcon> icons)
     {
@@ -110,37 +124,23 @@ internal sealed class LayoutEngine
     public PixelRect ScreenOf(FenceModel fence)
     {
         var monitor = Monitors.ByDevice(fence.MonitorDevice);
-        return new PixelRect(monitor.Work.X + fence.X, monitor.Work.Y + fence.Y, fence.Width, fence.Height);
+        var screen = new PixelRect(monitor.Work.X + fence.X, monitor.Work.Y + fence.Y, fence.Width, fence.Height);
+        var title = screen.WithSize(screen.Width, IconGrid.TitleHeight(monitor.Dpi));
+        // При отключении монитора оставляем сохранённые координаты для его возвращения.
+        if (Monitors.All.Any(display => display.Work.Intersects(title))) return screen;
+        return Monitors.Clamp(screen, monitor.Work, 1, 1);
     }
 
     public void SetScreen(FenceModel fence, PixelRect screen)
     {
-        if (fence.Kind != FenceKind.Icons || string.IsNullOrEmpty(fence.GroupId))
-        {
-            ApplyScreen(fence, screen);
-            return;
-        }
-
-        string group = fence.GroupId;
-        foreach (var member in _state.Fences)
-        {
-            if (member.Kind != FenceKind.Icons || !string.Equals(member.GroupId, group, StringComparison.Ordinal)) continue;
-            ApplyScreen(member, screen);
-        }
+        foreach (var member in _tabs.Members(fence)) ApplyScreen(member, screen);
     }
 
-    public bool IsWindow(FenceModel fence) => fence.Kind == FenceKind.Portal || IsTabHost(fence);
+    public bool IsWindow(FenceModel fence) => fence.Kind == FenceKind.Portal || TabGroups.IsHost(fence);
 
-    public IReadOnlyList<FenceModel> TabsOf(FenceModel fence)
-    {
-        if (fence.Kind != FenceKind.Icons || string.IsNullOrEmpty(fence.GroupId))
-            return new[] { fence };
-        return _state.Fences
-            .Where(item => item.Kind == FenceKind.Icons && string.Equals(item.GroupId, fence.GroupId, StringComparison.Ordinal))
-            .OrderBy(item => item.TabOrder)
-            .ThenBy(item => item.Id, StringComparer.Ordinal)
-            .ToList();
-    }
+    public bool IsShown(FenceModel fence) => IsWindow(fence) && (!_state.QuickHidden || fence.KeepVisible);
+
+    public IReadOnlyList<FenceModel> TabsOf(FenceModel fence) => _tabs.Members(fence);
 
     public void SetRolled(FenceModel fence, bool rolled)
     {
@@ -154,80 +154,18 @@ internal sealed class LayoutEngine
             member.KeepVisible = keep;
     }
 
-    public void Activate(FenceModel tab)
-    {
-        foreach (var member in TabsOf(tab))
-            member.TabActive = ReferenceEquals(member, tab);
-    }
+    public void Activate(FenceModel tab) => _tabs.Activate(tab);
 
-    public void Join(FenceModel incoming, FenceModel target)
-    {
-        if (incoming.Kind != FenceKind.Icons || target.Kind != FenceKind.Icons || SameGroup(incoming, target)) return;
-        var brought = TabsOf(incoming).ToList();
-        var existing = TabsOf(target).ToList();
-        var stay = existing.FirstOrDefault(item => item.TabActive) ?? existing[0];
-        string groupId = string.IsNullOrEmpty(stay.GroupId) ? Guid.NewGuid().ToString("N") : stay.GroupId;
-        bool keep = existing.Any(item => item.KeepVisible) || brought.Any(item => item.KeepVisible);
-        bool rolled = stay.RolledUp;
-        var screen = ScreenOf(stay);
-        int order = 0;
-        foreach (var member in existing)
-        {
-            member.GroupId = groupId;
-            member.TabOrder = order++;
-            member.TabActive = ReferenceEquals(member, stay);
-            member.RolledUp = rolled;
-            member.KeepVisible = keep;
-        }
+    public void Join(FenceModel incoming, FenceModel target) => _tabs.Join(incoming, target);
 
-        foreach (var member in brought)
-        {
-            member.GroupId = groupId;
-            member.TabOrder = order++;
-            member.TabActive = false;
-            member.RolledUp = rolled;
-            member.KeepVisible = keep;
-        }
-
-        SetScreen(stay, screen);
-        Log.Info($"Области соединены вкладками: {string.Join(", ", TabsOf(stay).Select(item => item.Title))}.");
-    }
-
-    public void Detach(FenceModel tab)
-    {
-        var rest = TabsOf(tab).Where(item => !ReferenceEquals(item, tab)).ToList();
-        if (rest.Count == 0) return;
-        tab.GroupId = "";
-        tab.TabOrder = 0;
-        tab.TabActive = false;
-        if (rest.Count == 1)
-        {
-            rest[0].GroupId = "";
-            rest[0].TabOrder = 0;
-            rest[0].TabActive = false;
-        }
-        else
-        {
-            bool active = false;
-            for (int index = 0; index < rest.Count; index++)
-            {
-                rest[index].TabOrder = index;
-                if (rest[index].TabActive) active = true;
-            }
-
-            if (!active) rest[0].TabActive = true;
-        }
-
-        Log.Info($"Вкладка «{tab.Title}» снова отдельное окно.");
-    }
+    public void Detach(FenceModel tab) => _tabs.Detach(tab);
 
     public FenceModel? TitleHostAt(PixelPoint point, FenceModel except)
     {
         for (int index = _state.Fences.Count - 1; index >= 0; index--)
         {
             var fence = _state.Fences[index];
-            if (fence.Kind != FenceKind.Icons || !IsTabHost(fence) || SameGroup(fence, except)) continue;
-            if (_state.QuickHidden && !fence.KeepVisible) continue;
+            if (fence.Kind != FenceKind.Icons || !IsShown(fence) || TabGroups.SameGroup(fence, except)) continue;
             if (TitleBand(fence).Contains(point)) return fence;
         }
 
@@ -242,25 +180,6 @@ internal sealed class LayoutEngine
         fence.Y = screen.Y - monitor.Work.Y;
         fence.Width = Math.Max(1, screen.Width);
         fence.Height = Math.Max(1, screen.Height);
-    }
-
-    private bool IsTabHost(FenceModel fence)
-    {
-        if (fence.Kind != FenceKind.Icons) return false;
-        return string.IsNullOrEmpty(fence.GroupId) || fence.TabActive;
-    }
-
-    private bool IsVisibleTab(FenceModel fence)
-    {
-        if (string.IsNullOrEmpty(fence.GroupId)) return true;
-        return fence.TabActive;
-    }
-
-    private static bool SameGroup(FenceModel left, FenceModel right)
-    {
-        if (ReferenceEquals(left, right)) return true;
-        if (string.IsNullOrEmpty(left.GroupId) || string.IsNullOrEmpty(right.GroupId)) return false;
-        return string.Equals(left.GroupId, right.GroupId, StringComparison.Ordinal);
     }
 
     private PixelRect TitleBand(FenceModel fence)
@@ -290,7 +209,7 @@ internal sealed class LayoutEngine
         {
             if (OwnerOf(icon.Key) != null) continue;
             if (!bounds.Contains(Center(icon.Position))) continue;
-            RememberFree(icon, overwrite: false);
+            _recovery.RememberFree(icon, overwrite: false);
             fence.Icons.Add(icon.Key);
             _seen.Add(icon.Key);
         }
@@ -319,60 +238,25 @@ internal sealed class LayoutEngine
         return fence;
     }
 
-    public Dictionary<string, PixelPoint> ReleaseIcons(FenceModel fence, IReadOnlyList<DesktopIcon> icons)
-    {
-        var moves = new Dictionary<string, PixelPoint>(StringComparer.OrdinalIgnoreCase);
-        if (fence.Kind != FenceKind.Icons) return moves;
-        var rest = TabsOf(fence).Where(item => !ReferenceEquals(item, fence)).ToList();
-        if (rest.Count == 0) return moves;
-        var block = ScreenOf(rest[0]);
-        var current = icons.ToDictionary(icon => icon.Key, StringComparer.OrdinalIgnoreCase);
-        int index = 0;
-        foreach (var key in fence.Icons)
-        {
-            if (!current.TryGetValue(key, out var icon)) continue;
-            moves[key] = DesktopSpot(block, key, icon, index++);
-            _hold.Remove(key);
-        }
-
-        return moves;
-    }
+    public Dictionary<string, PixelPoint> ReleaseIcons(FenceModel fence, IReadOnlyList<DesktopIcon> icons) =>
+        _recovery.ReleaseIcons(fence, icons);
 
     public void Close(FenceModel fence)
     {
-        var rest = fence.Kind == FenceKind.Icons
-            ? TabsOf(fence).Where(item => !ReferenceEquals(item, fence)).ToList()
-            : [];
-        foreach (var key in fence.Icons)
-            _hold.Remove(key);
+        _tabs.Detach(fence);
         _state.Fences.Remove(fence);
+        _state.Rules = IconRules.Repair(_state.Rules, _state.Fences);
         _adjusting.Remove(fence.Id);
-        if (rest.Count == 1)
-        {
-            rest[0].GroupId = "";
-            rest[0].TabOrder = 0;
-            rest[0].TabActive = false;
-            return;
-        }
-
-        if (rest.Count < 2) return;
-        bool active = rest.Exists(item => item.TabActive);
-        for (int index = 0; index < rest.Count; index++)
-        {
-            rest[index].TabOrder = index;
-            if (!active && index == 0) rest[index].TabActive = true;
-        }
     }
 
     public void ApplyPreset(string name, PixelRect work, string device)
     {
         var regions = LayoutPresets.Regions(name, work);
         if (regions.Count == 0) return;
-        var local = _state.Fences.Where(fence => string.Equals(fence.MonitorDevice, device, StringComparison.OrdinalIgnoreCase)
-            || string.IsNullOrEmpty(fence.MonitorDevice)).ToList();
-        if (local.Count == 0) local = _state.Fences.ToList();
         // Группа — одно окно, поэтому ей достаётся одна ячейка, а не по ячейке на вкладку.
-        var hosts = local.Where(fence => fence.Kind != FenceKind.Icons || string.IsNullOrEmpty(fence.GroupId) || fence.TabActive).ToList();
+        var hosts = _state.Fences.Where(fence => IsWindow(fence) &&
+            string.Equals(Monitors.ByDevice(fence.MonitorDevice).Device, device, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (hosts.Count == 0) hosts = _state.Fences.Where(IsWindow).ToList();
         while (hosts.Count < regions.Count)
         {
             var created = new FenceModel
@@ -395,63 +279,16 @@ internal sealed class LayoutEngine
         for (int slot = 0; slot < slots; slot++)
         {
             int take = baseCount + (slot < extra ? 1 : 0);
-            var cells = Slice(regions[slot], take, vertical);
+            var cells = LayoutPresets.Slice(regions[slot], take, vertical);
             for (int index = 0; index < take; index++)
                 SetScreen(hosts[cursor++], cells[index]);
         }
     }
 
-    private static List<PixelRect> Slice(PixelRect slot, int count, bool vertical)
-    {
-        var cells = new List<PixelRect>(count);
-        if (count <= 0) return cells;
-        const int gap = 8;
-        int start = vertical ? slot.Y : slot.X;
-        int span = Math.Max(1, (vertical ? slot.Bottom : slot.Right) - start);
-        int across = Math.Max(1, vertical ? slot.Width : slot.Height);
-        int fixedAt = vertical ? slot.X : slot.Y;
-        int split = count > 1 && span > gap * (count - 1) + count ? gap : 0;
-        int content = span - split * (count - 1);
-        if (content < count)
-        {
-            split = 0;
-            content = span;
-        }
-
-        int size = Math.Max(1, content / count);
-        int remainder = content - size * count;
-        if (remainder < 0)
-        {
-            size = 1;
-            remainder = 0;
-        }
-
-        int origin = start;
-        int end = start + span;
-        for (int index = 0; index < count; index++)
-        {
-            int cell = size + (index < remainder ? 1 : 0);
-            if (origin >= end)
-            {
-                origin = end - 1;
-                cell = 1;
-            }
-            else if (index == count - 1)
-            {
-                cell = end - origin;
-            }
-
-            cells.Add(vertical
-                ? new PixelRect(fixedAt, origin, across, cell)
-                : new PixelRect(origin, fixedAt, cell, across));
-            origin += cell + split;
-        }
-
-        return cells;
-    }
-
     public Dictionary<string, PixelPoint> Plan(IReadOnlyList<DesktopIcon> icons, bool leftDown)
     {
+        // Пустой вид во время запуска Explorer не означает, что все ярлыки удалены.
+        if (icons.Count == 0) return new(StringComparer.OrdinalIgnoreCase);
         if (leftDown)
         {
             if (!_leftWasDown)
@@ -466,12 +303,10 @@ internal sealed class LayoutEngine
             ApplyDrops(icons);
         }
 
-        if (icons.Count > 0)
-        {
-            var alive = icons.Select(icon => icon.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var fence in IconFences())
-                fence.Icons.RemoveAll(key => !alive.Contains(key));
-        }
+        var alive = icons.Select(icon => icon.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _seen.IntersectWith(alive);
+        foreach (var fence in IconFences())
+            if (fence.Icons.RemoveAll(key => !alive.Contains(key)) > 0) MembershipChanged?.Invoke();
 
         AdoptNew(icons);
         return Place(icons);
@@ -480,7 +315,7 @@ internal sealed class LayoutEngine
     public Dictionary<string, PixelPoint> Reveal(FenceModel fence, IReadOnlyList<DesktopIcon> icons)
     {
         var none = new Dictionary<string, PixelPoint>(StringComparer.OrdinalIgnoreCase);
-        if (fence.Kind != FenceKind.Icons || fence.RolledUp || icons.Count == 0) return none;
+        if (fence.Kind != FenceKind.Icons || !IsShown(fence) || fence.RolledUp || icons.Count == 0) return none;
         var current = icons.ToDictionary(icon => icon.Key, StringComparer.OrdinalIgnoreCase);
         var moves = new Dictionary<string, PixelPoint>(StringComparer.OrdinalIgnoreCase);
         int parked = 0;
@@ -493,16 +328,14 @@ internal sealed class LayoutEngine
 
         // Лишние значки уже спрятаны общим рядом Place. Новый ряд с нуля совпал бы с чужими.
         foreach (var key in moves.Keys.Where(key => Monitors.IsOffScreen(moves[key])).ToArray())
-        {
             moves.Remove(key);
-            _hold.Remove(key);
-        }
 
         return Changed(current, moves);
     }
 
     public Dictionary<string, PixelPoint> Place(IReadOnlyList<DesktopIcon> icons)
     {
+        if (icons.Count == 0) return new(StringComparer.OrdinalIgnoreCase);
         var current = icons.ToDictionary(icon => icon.Key, StringComparer.OrdinalIgnoreCase);
         var moves = new Dictionary<string, PixelPoint>(StringComparer.OrdinalIgnoreCase);
         int parked = 0;
@@ -519,8 +352,10 @@ internal sealed class LayoutEngine
                 GridFence(fence, current, moves, ref parked);
         }
 
-        EvictPortals(icons, moves);
-        RecoverStrays(icons, moves);
+        var portals = _state.Fences.Where(fence => fence.Kind == FenceKind.Portal && IsShown(fence))
+            .Select(VisualRect).ToArray();
+        _recovery.PlaceFreeIcons(icons, moves, icon => !moves.ContainsKey(icon.Key) &&
+            (Monitors.IsOffScreen(icon.Position) || portals.Any(rect => rect.Contains(Center(icon.Position)))));
         if (_adjusting.Count == 0)
             _carried.Clear();
         return Changed(current, moves);
@@ -530,35 +365,25 @@ internal sealed class LayoutEngine
     {
         var current = icons.ToDictionary(icon => icon.Key, StringComparer.OrdinalIgnoreCase);
         var moves = new Dictionary<string, PixelPoint>(StringComparer.OrdinalIgnoreCase);
-        int parked = 0;
-        // Скрытая вкладка в работе стоит за экраном, но при выходе её значки возвращаются в сетку окна.
-        foreach (var fence in IconFences())
-            WritePositions(fence, Order(fence, current), moves, ref parked);
+        var preferred = new Dictionary<string, PixelPoint>(StringComparer.OrdinalIgnoreCase);
+        // Только активная вкладка занимает сетку. Остальным значкам при выходе нужны места на столе.
+        foreach (var fence in IconFences().Where(TabGroups.IsHost))
+        {
+            var ordered = Order(fence, current);
+            var grid = GridOf(fence, ordered.Count);
+            for (int index = 0; index < ordered.Count; index++)
+                if (IconGrid.TryCell(grid, index, out var cell))
+                    preferred[ordered[index].Key] = cell;
+        }
 
-        RecoverStrays(icons, moves);
+        var members = IconFences().SelectMany(fence => fence.Icons).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _recovery.PlaceFreeIcons(icons, moves, icon => members.Contains(icon.Key) || Monitors.IsOffScreen(icon.Position),
+            exiting: true, preferred: preferred);
         return Changed(current, moves);
     }
 
-    public void RememberFree(DesktopIcon icon, bool overwrite)
-    {
-        if (Monitors.IsOffScreen(icon.Position)) return;
-        if (!overwrite && _state.FreePositions.ContainsKey(icon.Key)) return;
-        _state.FreePositions[icon.Key] = new IconPoint { X = icon.Position.X, Y = icon.Position.Y };
-    }
-
-    public void AnchorMembers(IReadOnlyList<DesktopIcon> icons)
-    {
-        var current = icons.ToDictionary(icon => icon.Key, StringComparer.OrdinalIgnoreCase);
-        foreach (var fence in IconFences())
-        {
-            var origin = ScreenOf(fence).Location;
-            foreach (var key in fence.Icons)
-            {
-                if (_hold.ContainsKey(key) || !current.TryGetValue(key, out var icon)) continue;
-                _hold[key] = icon.Position - origin;
-            }
-        }
-    }
+    public Dictionary<string, PixelPoint> OriginalPositions(IconBackup backup, IReadOnlyList<DesktopIcon> icons) =>
+        _recovery.OriginalPositions(backup, icons);
 
     public void RememberDown(IReadOnlyList<DesktopIcon> icons)
     {
@@ -586,8 +411,10 @@ internal sealed class LayoutEngine
             tracked = TryDragDelta(icons, out drag);
             if (!string.IsNullOrEmpty(_dropKey))
             {
-                var target = FenceAt(_dropCursor, iconOnly: true);
-                Assign(icons, _dropKey, _dropPoint);
+                var target = FenceAt(_dropCursor);
+                var icon = icons.FirstOrDefault(item => string.Equals(item.Key, _dropKey, StringComparison.OrdinalIgnoreCase));
+                if (icon != null)
+                    AssignIcon(icon, target, DropPoint(target, icon.Position, _dropPoint));
                 handled.Add(_dropKey);
                 if (target != null)
                     AssignGroup(icons, target, handled, drag);
@@ -612,7 +439,7 @@ internal sealed class LayoutEngine
             var owner = OwnerOf(icon.Key);
             // Скрытая область не видна FenceAt, поэтому чужой сдвиг выбросил бы её значки.
             if (_state.QuickHidden && owner != null && !owner.KeepVisible) continue;
-            var target = FenceAt(icon.Position, iconOnly: true) ?? FenceAt(Center(icon.Position), iconOnly: true);
+            var target = FenceAt(icon.Position) ?? FenceAt(Center(icon.Position));
             AssignIcon(icon, target, icon.Position);
         }
 
@@ -645,14 +472,6 @@ internal sealed class LayoutEngine
         }
     }
 
-    private void Assign(IReadOnlyList<DesktopIcon> icons, string key, PixelPoint point)
-    {
-        var icon = icons.FirstOrDefault(item => string.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase));
-        if (icon == null) return;
-        var target = FenceAt(_dropCursor, iconOnly: true);
-        AssignIcon(icon, target, DropPoint(target, icon.Position, point));
-    }
-
     private PixelPoint DropPoint(FenceModel? target, PixelPoint live, PixelPoint estimated)
     {
         if (target == null) return live;
@@ -670,20 +489,22 @@ internal sealed class LayoutEngine
         {
             if (owner == null) return;
             ForgetIcon(owner.Icons, icon.Key);
-            _hold.Remove(icon.Key);
-            RememberFree(icon with { Position = point }, overwrite: true);
+            _recovery.RememberFree(icon with { Position = point }, overwrite: true);
+            MembershipChanged?.Invoke();
             Log.Info($"Ярлык «{icon.Name}» отпущен на стол.");
             return;
         }
 
-        RememberFree(icon, overwrite: false);
-        _hold.Remove(icon.Key);
+        if (owner == null && _downPositions.TryGetValue(icon.Key, out var start))
+            _recovery.RememberFree(icon with { Position = start }, overwrite: true);
+        else
+            _recovery.RememberFree(icon, overwrite: false);
         if (owner != null && !ReferenceEquals(owner, target))
             ForgetIcon(owner.Icons, icon.Key);
         if (target.Sort == SortMode.Manual)
         {
             ForgetIcon(target.Icons, icon.Key);
-            var grid = GridOf(target, target.Icons.Count);
+            var grid = GridOf(target, target.Icons.Count + 1);
             int index = IconGrid.IndexAt(grid, point, target.Icons.Count);
             target.Icons.Insert(Math.Clamp(index, 0, target.Icons.Count), icon.Key);
         }
@@ -692,67 +513,43 @@ internal sealed class LayoutEngine
             target.Icons.Add(icon.Key);
         }
 
+        MembershipChanged?.Invoke();
         if (!ReferenceEquals(owner, target))
             Log.Info($"Ярлык «{icon.Name}» помещён в «{target.Title}».");
     }
 
-    private bool IsOwnShortcut(DesktopIcon icon)
-    {
-        var path = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(path)) return false;
-        if (string.Equals(icon.Key, path, StringComparison.OrdinalIgnoreCase)) return true;
-        if (!icon.Key.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return false;
-        if (!icon.Key.EndsWith("\\Corral.lnk", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(icon.Name, "Corral", StringComparison.OrdinalIgnoreCase))
-            return false;
-        if (!_shortcutTargets.TryGetValue(icon.Key, out var target))
-        {
-            target = ShortcutTarget(icon.Key);
-            if (target != null)
-                _shortcutTargets[icon.Key] = target;
-        }
-
-        // Непрочитанный ярлык с именем Corral не отправляем в Programs: иначе он спрячется за краем.
-        if (target == null) return true;
-        return string.Equals(target, path, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string? ShortcutTarget(string path)
-    {
-        try
-        {
-            var type = Type.GetTypeFromProgID("WScript.Shell");
-            if (type == null) return null;
-            dynamic shell = Activator.CreateInstance(type)!;
-            dynamic shortcut = shell.CreateShortcut(path);
-            return shortcut.TargetPath as string;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
-
     private void AdoptNew(IReadOnlyList<DesktopIcon> icons)
     {
+        IconRules? rules = null;
         foreach (var icon in icons)
         {
+            if (_seen.Contains(icon.Key)) continue;
             // Свой ярлык не кладём в Programs сами: свёрнутая область уносит его за край.
             // Его можно перетащить в область или обвести новой областью.
-            if (IsOwnShortcut(icon))
+            if (_shortcuts.IsOwnShortcut(icon))
             {
                 _seen.Add(icon.Key);
                 continue;
             }
 
-            if (_seen.Contains(icon.Key) || OwnerOf(icon.Key) != null) continue;
-            var inside = FenceAt(Center(icon.Position), iconOnly: true);
-            var fence = inside ?? RuleFence(icon);
+            if (OwnerOf(icon.Key) != null)
+            {
+                _seen.Add(icon.Key);
+                continue;
+            }
+            // Проводник может создать файл под заголовком, в том числе
+            // свёрнутой области. Явное отпускание мыши обрабатывает ApplyDrops.
+            var center = Center(icon.Position);
+            var inside = FenceAt(center);
+            if (inside != null && TitleBand(inside).Contains(center)) inside = null;
+            rules ??= new IconRules(_state.Rules ?? IconRules.Defaults(_state.Fences), _state.Fences);
+            var fence = inside ?? rules.Match(icon);
             if (_state.QuickHidden && (fence == null || !fence.KeepVisible)) continue;
             _seen.Add(icon.Key);
             if (Monitors.IsOffScreen(icon.Position) || fence == null) continue;
-            RememberFree(icon, overwrite: false);
+            _recovery.RememberFree(icon, overwrite: false);
             fence.Icons.Add(icon.Key);
+            MembershipChanged?.Invoke();
             if (inside == null)
                 Log.Info($"Новый значок «{icon.Name}» в «{fence.Title}».");
         }
@@ -767,92 +564,67 @@ internal sealed class LayoutEngine
         }
     }
 
-    private void EvictPortals(IReadOnlyList<DesktopIcon> icons, Dictionary<string, PixelPoint> moves)
-    {
-        foreach (var portal in _state.Fences.Where(fence => fence.Kind == FenceKind.Portal && !fence.RolledUp))
-        {
-            if (_state.QuickHidden && !portal.KeepVisible) continue;
-            var rect = VisualRect(portal);
-            foreach (var icon in icons)
-            {
-                if (moves.ContainsKey(icon.Key) || OwnerOf(icon.Key) != null) continue;
-                if (!rect.Contains(Center(icon.Position))) continue;
-                moves[icon.Key] = Outside(rect, icon.Position);
-            }
-        }
-    }
-
-    private void RecoverStrays(IReadOnlyList<DesktopIcon> icons, Dictionary<string, PixelPoint> moves)
-    {
-        int recovery = 0;
-        foreach (var icon in icons)
-        {
-            if (moves.ContainsKey(icon.Key) || OwnerOf(icon.Key) != null) continue;
-            if (!Monitors.IsOffScreen(icon.Position)) continue;
-            if (_state.FreePositions.TryGetValue(icon.Key, out var free) && !Monitors.IsOffScreen(new PixelPoint(free.X, free.Y)))
-                moves[icon.Key] = new PixelPoint(free.X, free.Y);
-            else
-                moves[icon.Key] = Monitors.Recovery(recovery++);
-        }
-    }
-
     private void GridFence(FenceModel fence, Dictionary<string, DesktopIcon> current, Dictionary<string, PixelPoint> moves, ref int parked)
     {
-        var ordered = Order(fence, current);
-        fence.Icons = ordered.Select(icon => icon.Key).ToList();
-        // Скрытая вкладка делит прямоугольник с активной, поэтому её значки не ставим в ту же сетку.
-        if (fence.RolledUp || !IsVisibleTab(fence))
+        if (fence.RolledUp || !TabGroups.IsHost(fence))
         {
-            foreach (var icon in ordered)
-                moves[icon.Key] = Monitors.Park(parked++);
+            ParkMembers(fence, current, moves, ref parked);
             return;
         }
 
-        WritePositions(fence, ordered, moves, ref parked);
-    }
-
-    private FenceModel? RuleFence(DesktopIcon icon) =>
-        IconFences().FirstOrDefault(fence => string.Equals(fence.RuleId, RuleFor(icon), StringComparison.OrdinalIgnoreCase));
-
-    private static string RuleFor(DesktopIcon icon)
-    {
-        var file = Extension(icon);
-        var key = System.IO.Path.GetExtension(icon.Key);
-        if (IsShortcut(file) || IsShortcut(key)) return "programs";
-        if (Images.Contains(file) || Images.Contains(key)) return "pictures";
-        return "incoming";
-    }
-
-    private static bool IsShortcut(string extension) =>
-        extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase) || extension.Equals(".url", StringComparison.OrdinalIgnoreCase);
-
-    private static readonly HashSet<string> Images = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".tif", ".tiff"
-    };
-
-    private void WritePositions(FenceModel fence, List<DesktopIcon> ordered, Dictionary<string, PixelPoint> moves, ref int parked)
-    {
-        var origin = ScreenOf(fence).Location;
-        bool adjusting = _adjusting.Contains(fence.Id);
-        var grid = GridOf(fence, ordered.Count);
+        var plan = PlanFor(fence, current);
+        var grid = GridOf(fence, plan.Ordered.Count);
+        plan.Arrange(grid);
         fence.Scroll = grid.Scroll;
         fence.ScrollVisible = grid.VisibleRows;
         fence.ScrollTotal = grid.TotalRows;
-        for (int index = 0; index < ordered.Count; index++)
+        bool adjusting = _adjusting.Contains(fence.Id);
+        for (int i = 0; i < plan.Ordered.Count; i++)
         {
-            var key = ordered[index].Key;
-            var target = IconGrid.TryCell(grid, index, out var cell) ? cell : Monitors.Park(parked++);
-            moves[key] = target;
-            _hold[key] = target - origin;
+            string key = plan.Ordered[i].Key;
+            moves[key] = plan.Cells[i] ?? Monitors.Park(parked++);
             if (adjusting) _carried.Add(key);
         }
+    }
+
+    public List<(DesktopIcon Icon, FenceModel Target)> PreviewRules(List<IconRule> draft, IReadOnlyList<DesktopIcon> icons)
+    {
+        var rules = new IconRules(draft, _state.Fences);
+        var changes = new List<(DesktopIcon, FenceModel)>();
+        foreach (var icon in icons)
+        {
+            if (_shortcuts.IsOwnShortcut(icon)) continue;
+            var target = rules.Match(icon);
+            if (target != null && !ListsIcon(target.Icons, icon.Key)) changes.Add((icon, target));
+        }
+        return changes;
+    }
+
+    public void ApplyRules(IEnumerable<(DesktopIcon Icon, FenceModel Target)> changes)
+    {
+        foreach (var (icon, target) in changes)
+        {
+            if (!_state.Fences.Contains(target) || ListsIcon(target.Icons, icon.Key)) continue;
+            var owner = OwnerOf(icon.Key);
+            if (owner == null) _recovery.RememberFree(icon, overwrite: true);
+            else ForgetIcon(owner.Icons, icon.Key);
+            target.Icons.Add(icon.Key);
+            _seen.Add(icon.Key);
+            MembershipChanged?.Invoke();
+        }
+    }
+
+    private AreaPlan PlanFor(FenceModel fence, Dictionary<string, DesktopIcon> current)
+    {
+        var plan = _plans.GetOrCreateValue(fence);
+        plan.Update(fence, current);
+        return plan;
     }
 
     private IconGrid.Grid GridOf(FenceModel fence, int count)
     {
         var monitor = Monitors.ByDevice(fence.MonitorDevice);
-        return IconGrid.Layout(ScreenOf(fence), IconGrid.TitleHeight(monitor.Dpi), count, _metrics.SpacingX, _metrics.SpacingY, _metrics.IconSize, fence.Scroll);
+        return IconGrid.Layout(ScreenOf(fence), IconGrid.TitleHeight(monitor.Dpi), count, _recovery.Metrics.SpacingX, _recovery.Metrics.SpacingY, _recovery.Metrics.IconSize, fence.Scroll);
     }
 
     private Dictionary<string, PixelPoint> Changed(Dictionary<string, DesktopIcon> current, Dictionary<string, PixelPoint> moves)
@@ -866,8 +638,9 @@ internal sealed class LayoutEngine
                 continue;
             }
 
-            var owner = OwnerOf(key);
-            int slack = owner != null && _adjusting.Contains(owner.Id) ? 0 : 8;
+            if (icon.Position == point) continue;
+            int slack = Monitors.IsOffScreen(point) || Monitors.IsOffScreen(icon.Position)
+                || (_adjusting.Count > 0 && _carried.Contains(key)) ? 0 : 8;
             if (icon.Position.DistanceTo(point) > slack)
                 changed[key] = point;
         }
@@ -875,18 +648,8 @@ internal sealed class LayoutEngine
         return changed;
     }
 
-    private List<DesktopIcon> Order(FenceModel fence, Dictionary<string, DesktopIcon> current)
-    {
-        var items = fence.Icons.Where(current.ContainsKey).Select(key => current[key]).ToList();
-        return fence.Sort switch
-        {
-            SortMode.Name => items.OrderBy(icon => icon.Name, StringComparer.CurrentCultureIgnoreCase).ToList(),
-            SortMode.Type => items.OrderBy(Extension).ThenBy(icon => icon.Name, StringComparer.CurrentCultureIgnoreCase).ToList(),
-            SortMode.Date => items.OrderByDescending(WriteTime).ToList(),
-            SortMode.Size => items.OrderByDescending(Length).ToList(),
-            _ => items
-        };
-    }
+    private List<DesktopIcon> Order(FenceModel fence, Dictionary<string, DesktopIcon> current) =>
+        PlanFor(fence, current).Ordered;
 
     private PixelRect ExpandedContent(FenceModel fence)
     {
@@ -902,15 +665,12 @@ internal sealed class LayoutEngine
         return screen.WithSize(screen.Width, IconGrid.TitleHeight(monitor.Dpi));
     }
 
-    private FenceModel? FenceAt(PixelPoint point, bool iconOnly)
+    private FenceModel? FenceAt(PixelPoint point)
     {
         foreach (var fence in IconFences().Reverse<FenceModel>())
         {
-            if (_state.QuickHidden && !fence.KeepVisible) continue;
-            if (iconOnly && fence.Kind != FenceKind.Icons) continue;
-            if (!IsVisibleTab(fence)) continue;
-            var rect = fence.RolledUp ? VisualRect(fence) : ScreenOf(fence);
-            if (rect.Contains(point)) return fence;
+            if (!IsShown(fence)) continue;
+            if (VisualRect(fence).Contains(point)) return fence;
         }
 
         return null;
@@ -928,24 +688,22 @@ internal sealed class LayoutEngine
     private IEnumerable<FenceModel> IconFences() => _state.Fences.Where(fence => fence.Kind == FenceKind.Icons);
 
     private PixelPoint Center(PixelPoint position) =>
-        new(position.X + _metrics.IconSize / 2, position.Y + _metrics.IconSize / 2);
+        new(position.X + _recovery.Metrics.IconSize / 2, position.Y + _recovery.Metrics.IconSize / 2);
 
-    public string? IconAt(PixelPoint point, IReadOnlyList<DesktopIcon> icons)
+    public DesktopIcon? IconAt(PixelPoint point, IReadOnlyList<DesktopIcon> icons)
     {
         foreach (var icon in icons)
         {
-            var cell = new PixelRect(icon.Position.X - 8, icon.Position.Y - 4, _metrics.SpacingX, _metrics.SpacingY);
-            if (cell.Contains(point)) return icon.Key;
+            var cell = new PixelRect(icon.Position.X - 8, icon.Position.Y - 4, _recovery.Metrics.SpacingX, _recovery.Metrics.SpacingY);
+            if (cell.Contains(point)) return icon;
         }
 
         return null;
     }
 
-    public bool HitsIcon(PixelPoint point, IReadOnlyList<DesktopIcon> icons) => IconAt(point, icons) != null;
-
     public PeekView PeekOf(FenceModel fence, IReadOnlyList<DesktopIcon> icons)
     {
-        if (fence.Kind != FenceKind.Icons || fence.RolledUp || icons.Count == 0) return PeekView.Empty;
+        if (fence.Kind != FenceKind.Icons || !IsShown(fence) || fence.RolledUp || icons.Count == 0) return PeekView.Empty;
         var current = new Dictionary<string, DesktopIcon>(StringComparer.OrdinalIgnoreCase);
         foreach (var icon in icons) current[icon.Key] = icon;
         var ordered = Order(fence, current);
@@ -971,107 +729,5 @@ internal sealed class LayoutEngine
         var word = Phrases.Get("area.name");
         while (titles.Contains($"{word} {number}")) number++;
         return $"{word} {number}";
-    }
-
-    private static string Extension(DesktopIcon icon)
-    {
-        var path = icon.FilePath;
-        if (string.IsNullOrEmpty(path)) return "\uFFFF";
-        var extension = System.IO.Path.GetExtension(path);
-        return string.IsNullOrEmpty(extension) ? "\uFFFF" : extension;
-    }
-
-    private static long WriteTime(DesktopIcon icon)
-    {
-        try
-        {
-            return string.IsNullOrEmpty(icon.FilePath) ? 0 : File.GetLastWriteTimeUtc(icon.FilePath).Ticks;
-        }
-        catch
-        {
-            return 0;
-        }
-    }
-
-    private static long Length(DesktopIcon icon)
-    {
-        try
-        {
-            return string.IsNullOrEmpty(icon.FilePath) || Directory.Exists(icon.FilePath) ? 0 : new FileInfo(icon.FilePath).Length;
-        }
-        catch
-        {
-            return 0;
-        }
-    }
-
-    private PixelPoint DesktopSpot(PixelRect block, string key, DesktopIcon icon, int index)
-    {
-        if (_state.FreePositions.TryGetValue(key, out var free))
-        {
-            var saved = new PixelPoint(free.X, free.Y);
-            if (OnDesktop(block, saved)) return saved;
-        }
-
-        var beside = Beside(block, icon.Position, index);
-        if (OnDesktop(block, beside))
-        {
-            RememberFree(icon with { Position = beside }, overwrite: true);
-            return beside;
-        }
-
-        var recovery = Monitors.Recovery(index);
-        if (OnDesktop(block, recovery))
-        {
-            RememberFree(icon with { Position = recovery }, overwrite: true);
-            return recovery;
-        }
-
-        return beside;
-    }
-
-    private bool OnDesktop(PixelRect block, PixelPoint point)
-    {
-        if (Monitors.IsOffScreen(point)) return false;
-        var center = Center(point);
-        if (block.Contains(center)) return false;
-        foreach (var fence in _state.Fences)
-        {
-            if (fence.Kind == FenceKind.Portal)
-            {
-                if (fence.RolledUp || (_state.QuickHidden && !fence.KeepVisible)) continue;
-                if (ScreenOf(fence).Contains(center)) return false;
-                continue;
-            }
-
-            if (ScreenOf(fence).Contains(center)) return false;
-        }
-
-        return true;
-    }
-
-    private static PixelPoint Beside(PixelRect block, PixelPoint position, int index)
-    {
-        // Скрытая вкладка стоит за экраном: от её координаты ряд уехал бы туда же.
-        var origin = Monitors.IsOffScreen(position) ? new PixelPoint(block.X, block.Y) : position;
-        var spot = Outside(block, origin);
-        var monitor = Monitors.FromRect(block);
-        int x = Math.Clamp(spot.X + (index % 8) * 24, monitor.Work.X, Math.Max(monitor.Work.X, monitor.Work.Right - 32));
-        int y = Math.Clamp(spot.Y + (index / 8) * 24, monitor.Work.Y, Math.Max(monitor.Work.Y, monitor.Work.Bottom - 32));
-        return new PixelPoint(x, y);
-    }
-
-    private static PixelPoint Outside(PixelRect rect, PixelPoint position)
-    {
-        int x = rect.Right + 12;
-        int y = position.Y;
-        var monitor = Monitors.FromRect(rect);
-        if (x + 48 > monitor.Work.Right)
-        {
-            x = rect.X;
-            y = Math.Min(monitor.Work.Bottom - 80, rect.Bottom + 12);
-        }
-
-        return new PixelPoint(x, y);
     }
 }

@@ -73,7 +73,7 @@ internal static class Dialogs
             BackColor = chosen,
             Margin = new Padding(0)
         };
-        var swatches = new FlowPanel(chosen, preview);
+        using var swatches = new FlowPanel(chosen, preview);
         var custom = Button(Phrases.Get("settings.customColor"), primary: false);
         custom.Margin = new Padding(0, 0, 0, 14);
         custom.Click += (_, _) =>
@@ -197,7 +197,7 @@ internal static class Dialogs
             : null;
     }
 
-    public static bool Confirm(string text)
+    public static bool Confirm(string text, string[]? details = null)
     {
         using var form = Create("Corral");
         var caption = new System.Windows.Forms.Label
@@ -208,7 +208,23 @@ internal static class Dialogs
             Margin = new Padding(0, 0, 0, 16)
         };
         var buttons = Buttons();
-        var layout = Column(caption, buttons);
+        System.Windows.Forms.TableLayoutPanel layout;
+        if (details is { Length: > 0 })
+        {
+            var list = new System.Windows.Forms.ListBox
+            {
+                Font = form.Font, HorizontalScrollbar = true, IntegralHeight = false,
+                SelectionMode = System.Windows.Forms.SelectionMode.None,
+                BackColor = CardColor, ForeColor = InkColor,
+                Margin = new Padding(0, 0, 0, 16)
+            };
+            list.Items.AddRange(details);
+            list.Height = list.ItemHeight * Math.Min(details.Length, 7) +
+                System.Windows.Forms.SystemInformation.HorizontalScrollBarHeight + 4;
+            layout = Column(caption, list, buttons);
+        }
+        else
+            layout = Column(caption, buttons);
         form.Controls.Add(layout);
         form.AcceptButton = (System.Windows.Forms.IButtonControl)buttons.Controls[0];
         form.CancelButton = (System.Windows.Forms.IButtonControl)buttons.Controls[1];

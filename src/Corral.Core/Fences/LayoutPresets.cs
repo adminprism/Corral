@@ -41,6 +41,55 @@ internal static class LayoutPresets
         };
     }
 
+    internal static List<PixelRect> Slice(PixelRect slot, int count, bool vertical)
+    {
+        var cells = new List<PixelRect>(count);
+        if (count <= 0) return cells;
+        const int gap = 8;
+        int start = vertical ? slot.Y : slot.X;
+        int span = Math.Max(1, (vertical ? slot.Bottom : slot.Right) - start);
+        int across = Math.Max(1, vertical ? slot.Width : slot.Height);
+        int fixedAt = vertical ? slot.X : slot.Y;
+        int split = count > 1 && span > gap * (count - 1) + count ? gap : 0;
+        int content = span - split * (count - 1);
+        if (content < count)
+        {
+            split = 0;
+            content = span;
+        }
+
+        int size = Math.Max(1, content / count);
+        int remainder = content - size * count;
+        if (remainder < 0)
+        {
+            size = 1;
+            remainder = 0;
+        }
+
+        int origin = start;
+        int end = start + span;
+        for (int index = 0; index < count; index++)
+        {
+            int cell = size + (index < remainder ? 1 : 0);
+            if (origin >= end)
+            {
+                origin = end - 1;
+                cell = 1;
+            }
+            else if (index == count - 1)
+            {
+                cell = end - origin;
+            }
+
+            cells.Add(vertical
+                ? new PixelRect(fixedAt, origin, across, cell)
+                : new PixelRect(origin, fixedAt, cell, across));
+            origin += cell + split;
+        }
+
+        return cells;
+    }
+
     private static PixelRect[] Bands(int left, int top, int width, int height)
     {
         var (_, first, second) = Split(height);

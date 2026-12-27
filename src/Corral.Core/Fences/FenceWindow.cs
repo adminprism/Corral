@@ -1,6 +1,5 @@
 using Corral.Desktop;
 using Corral.Models;
-using Corral.Ui;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.WindowsAndMessaging;
@@ -18,8 +17,7 @@ internal sealed class FenceWindow : INativeWindow
     private const int MouseActivate = 0x0021;
     private const int NoActivate = 3;
 
-    private const int ClassifySlop = 12;
-
+    private readonly FenceDrag _drag = new();
     private readonly DesktopHost _host;
     private FenceModel _model;
     private FenceModel[] _tabs;
@@ -30,12 +28,7 @@ internal sealed class FenceWindow : INativeWindow
     private PixelRect _screen;
     private int _title;
     private bool _visible = true;
-    private bool _dragging;
-    private bool _resizing;
     private bool _moving;
-    private FenceEdge _hit;
-    private PixelRect _startRect;
-    private PixelPoint _startCursor;
     private bool _layeredFailed;
     private bool _titleFailed;
     private bool _rested;
@@ -45,13 +38,6 @@ internal sealed class FenceWindow : INativeWindow
     private int _drawnTotal = int.MinValue;
     private string _drawnLook = "";
     private FenceCorner _corner = FenceCorner.Round;
-    private bool _classified = true;
-    private bool _split;
-    private bool _fromDetach;
-    private bool _titleDrop;
-    private PixelPoint _dropPoint;
-    private PixelPoint _lastPoint;
-    private PixelRect _dragScreen;
 
     public FenceWindow(DesktopHost host, FenceModel model)
     {
@@ -63,7 +49,7 @@ internal sealed class FenceWindow : INativeWindow
     public string Id => _model.Id;
     public FenceModel Active => _model;
     public IReadOnlyList<FenceModel> Tabs => _tabs;
-    public PixelRect DragScreen => _dragScreen;
+    public PixelRect DragScreen => _drag.Origin;
     internal bool Uses(FenceModel model) => ReferenceEquals(_model, model) || Array.Exists(_tabs, item => ReferenceEquals(item, model));
     internal bool Hosts(FenceModel model) => ReferenceEquals(_model, model);
 
@@ -85,9 +71,9 @@ internal sealed class FenceWindow : INativeWindow
         _tabs = next;
         if (!same) _drawnLook = "";
     }
-    public HWND Handle => _hwnd;
+
     public bool IsAlive => !_hwnd.IsNull && PInvoke.IsWindow(_hwnd).Value != 0;
-    public bool IsInteracting { get; private set; }
+    public bool IsInteracting => _drag.Active;
     public bool IsRested => _rested;
 
     public bool Matches(PixelRect expanded, bool rolled)
@@ -96,7 +82,8 @@ internal sealed class FenceWindow : INativeWindow
         if (_screen.X != expanded.X || _screen.Y != expanded.Y || _screen.Width != expanded.Width || _screen.Height != expanded.Height)
             return false;
         var window = WindowRect();
-        int title = _title > 0 ? _title : IconGrid.TitleHeight(Monitors.FromRect(expanded).Dpi);
+        int title = IconGrid.TitleHeight(Monitors.FromRect(expanded).Dpi);
+        if (_title != title) return false;
         int expected = rolled ? title : expanded.Height;
         if (window.X != expanded.X || window.Y != expanded.Y || window.Width != expanded.Width || window.Height != expected)
             return false;
@@ -119,13 +106,7 @@ internal sealed class FenceWindow : INativeWindow
     }
 
     public event Action<PixelRect, bool>? BoundsChanged;
-    public event Action? RollupRequested;
-    public event Action? CloseRequested;
-    public event Action? RenameRequested;
-    public event Action? StyleRequested;
-    public event Action<SortMode>? SortRequested;
-    public event Action? KeepVisibleRequested;
-    public event Action? PortalRequested;
+    public FenceMenu Menu { get; } = new();
     public event Action<int, PixelPoint>? DetachRequested;
 
     public void Open(PixelRect screen)
@@ -170,13 +151,8 @@ internal sealed class FenceWindow : INativeWindow
         _hwnd = HWND.Null;
     }
 
-    public void UseCorner(FenceCorner corner)
-    {
-        if (_corner == corner) return;
-        _corner = corner;
-        if (_hwnd.IsNull) return;
-        Redraw(Visual());
-    }
+    // Угол входит в LookKey. После смены оформления окно перерисует ShowAt.
+    public void UseCorner(FenceCorner corner) => _corner = corner;
 
     public void ShowAt(PixelRect screen)
     {
@@ -242,17 +218,10 @@ internal sealed class FenceWindow : INativeWindow
 
     public void ShowScroll(double? fraction)
     {
+        if (_thumbFraction == fraction && _drawnScroll == _model.Scroll) return;
         _thumbFraction = fraction;
         if (_hwnd.IsNull || IsInteracting) return;
         Redraw(Visual());
-    }
-
-    public bool OverGrip(PixelPoint screen)
-    {
-        if (!_visible || !IsAlive || _model.RolledUp) return false;
-        var visual = WindowRect();
-        var client = new PixelPoint(screen.X - visual.X, screen.Y - visual.Y);
-        return FencePainter.OverGrip(visual.Width, visual.Height, _title, _corner, client.X, client.Y);
     }
 
     private PixelRect WindowRect()
@@ -276,63 +245,17 @@ internal sealed class FenceWindow : INativeWindow
         public int Bottom;
     }
 
-    public void DragBegin(FenceEdge edge, PixelPoint screen, bool fromDetach = false)
-    {
-        if (edge is FenceEdge.Miss or FenceEdge.Body || IsInteracting) return;
-        _hit = edge;
-        _startRect = Visual();
-        _dragScreen = _screen;
-        _startCursor = screen;
-        _lastPoint = screen;
-        _dragging = edge == FenceEdge.Title;
-        _resizing = !_dragging;
-        _classified = !_dragging || _tabs.Length < 2;
-        _split = false;
-        _fromDetach = fromDetach;
-        _titleDrop = false;
-        IsInteracting = true;
-    }
+    public void DragBegin(FenceEdge edge, PixelPoint screen, bool fromDetach = false) =>
+        _drag.Begin(edge, screen, Visual(), _screen, _tabs.Length, fromDetach);
 
-    public void CancelDrag()
-    {
-        _dragging = false;
-        _resizing = false;
-        _classified = true;
-        _split = true;
-        _fromDetach = false;
-        _titleDrop = false;
-        IsInteracting = false;
-    }
+    public void CancelDrag() => _drag.Cancel();
 
     public void DragMove(PixelPoint screen)
     {
-        if (!IsInteracting || _moving || _split) return;
-        _lastPoint = screen;
-        if (_dragging && !_classified)
-        {
-            int sx = screen.X - _startCursor.X;
-            int sy = screen.Y - _startCursor.Y;
-            if (Math.Abs(sx) < ClassifySlop && Math.Abs(sy) < ClassifySlop) return;
-            int bandBottom = _startRect.Y + Math.Max(1, _title);
-            if (screen.Y < _startRect.Y || screen.Y >= bandBottom)
-            {
-                int index = FencePainter.TabIndex(_startRect.Width, Math.Max(1, _title), _tabs.Length, _startCursor.X - _startRect.X, _startCursor.Y - _startRect.Y);
-                if (index < 0) index = 0;
-                _split = true;
-                DetachRequested?.Invoke(index, screen);
-                return;
-            }
-
-            if (Math.Abs(sy) > Math.Abs(sx)) return;
-            _classified = true;
-        }
-
-        int dx = screen.X - _startCursor.X;
-        int dy = screen.Y - _startCursor.Y;
-        var monitor = Monitors.FromRect(_startRect);
-        int minHeight = _model.RolledUp ? Math.Max(1, _title) : IconGrid.MinHeight(monitor.Dpi);
-        var next = _dragging ? _startRect.Offset(dx, dy) : Resize(_startRect, _hit, dx, dy, IconGrid.MinWidth, minHeight);
-        next = StayOnScreen(next, Monitors.FromRect(next).Work);
+        if (_moving || !IsInteracting) return;
+        var bounds = _drag.Move(screen, _title, _model.RolledUp, _tabs.Length, out int detach);
+        if (detach >= 0) DetachRequested?.Invoke(detach, screen);
+        if (bounds is not { } next) return;
         var visual = Visual();
         if (next == visual) return;
         bool sizeChanged = next.Width != visual.Width || next.Height != visual.Height;
@@ -351,39 +274,23 @@ internal sealed class FenceWindow : INativeWindow
         }
     }
 
-    public bool TakeTitleDrop(out PixelPoint point)
-    {
-        point = _dropPoint;
-        bool drop = _titleDrop;
-        _titleDrop = false;
-        return drop;
-    }
+    public bool TakeTitleDrop(out PixelPoint point) => _drag.TakeTitleDrop(out point);
 
     public void DragEnd(PixelPoint point, bool commitDrop)
     {
         if (!IsInteracting) return;
-        bool moved = _fromDetach || _startCursor.DistanceTo(point) >= ClassifySlop;
-        _titleDrop = commitDrop && _dragging && moved;
-        _dropPoint = point;
-        var committed = _model.RolledUp ? _screen : Visual();
-        _dragging = false;
-        _resizing = false;
-        _fromDetach = false;
-        _classified = true;
-        IsInteracting = false;
-        BoundsChanged?.Invoke(committed, true);
+        _drag.End(point, commitDrop);
+        BoundsChanged?.Invoke(_screen, true);
     }
 
     public void RequestRollup()
     {
-        _dragging = false;
-        _resizing = false;
-        IsInteracting = false;
+        _drag.Cancel();
         PInvoke.ReleaseCapture();
-        RollupRequested?.Invoke();
+        Menu.Rollup();
     }
 
-    public void ShowContextMenu(PixelPoint point) => ShowMenu(point);
+    public void ShowContextMenu(PixelPoint point) => Menu.Show(_model, point);
 
     public nint HandleMessage(nint hwnd, uint message, nuint wParam, nint lParam)
     {
@@ -587,50 +494,6 @@ internal sealed class FenceWindow : INativeWindow
         PInvoke.SetParent(hwnd, _host.Progman);
     }
 
-    private void ShowMenu(PixelPoint cursor)
-    {
-        var menu = new System.Windows.Forms.ContextMenuStrip();
-        MenuLook.Prepare(menu);
-        menu.Items.Add(Command(Phrases.Get("menu.rename"), () => RenameRequested?.Invoke()));
-        menu.Items.Add(Command(Phrases.Get("menu.style"), () => StyleRequested?.Invoke()));
-        var sort = new System.Windows.Forms.ToolStripMenuItem(Phrases.Get("menu.sort"));
-        MenuLook.Pad(sort);
-        AddSort(sort, Phrases.Get("menu.manual"), SortMode.Manual);
-        AddSort(sort, Phrases.Get("menu.name"), SortMode.Name);
-        AddSort(sort, Phrases.Get("menu.type"), SortMode.Type);
-        AddSort(sort, Phrases.Get("menu.date"), SortMode.Date);
-        AddSort(sort, Phrases.Get("menu.size"), SortMode.Size);
-        MenuLook.Apply(sort.DropDown);
-        menu.Items.Add(sort);
-        menu.Items.Add(Command(Phrases.Get(_model.RolledUp ? "menu.expand" : "menu.collapse"), () => RollupRequested?.Invoke()));
-        var keep = new System.Windows.Forms.ToolStripMenuItem(Phrases.Get("menu.keep")) { Checked = _model.KeepVisible };
-        MenuLook.Pad(keep);
-        keep.Click += (_, _) => KeepVisibleRequested?.Invoke();
-        menu.Items.Add(keep);
-        menu.Items.Add(Command(Phrases.Get("menu.portal"), () => PortalRequested?.Invoke()));
-        menu.Items.Add(Command(Phrases.Get("menu.close"), () => CloseRequested?.Invoke()));
-        menu.Show(cursor.X, cursor.Y);
-    }
-
-    private static System.Windows.Forms.ToolStripMenuItem Command(string caption, Action action)
-    {
-        var item = new System.Windows.Forms.ToolStripMenuItem(caption);
-        MenuLook.Pad(item);
-        item.Click += (_, _) => action();
-        return item;
-    }
-
-    private void AddSort(System.Windows.Forms.ToolStripMenuItem parent, string caption, SortMode mode)
-    {
-        var item = new System.Windows.Forms.ToolStripMenuItem(caption)
-        {
-            Checked = _model.Sort == mode
-        };
-        MenuLook.Pad(item);
-        item.Click += (_, _) => SortRequested?.Invoke(mode);
-        parent.DropDownItems.Add(item);
-    }
-
     private PixelRect Visual()
     {
         int height = _model.RolledUp ? _title : _screen.Height;
@@ -657,6 +520,8 @@ internal sealed class FenceWindow : INativeWindow
         var visual = Visual();
         if (!_model.RolledUp && FencePainter.OverGrip(visual.Width, visual.Height, _title, _corner, client.X, client.Y))
             return FenceEdge.BottomRight;
+        if (CanScroll && FencePainter.OverScroll(visual.Width, visual.Height, _title, _model.ScrollVisible,
+            _model.ScrollTotal, _model.Scroll, client.X, client.Y)) return FenceEdge.Body;
         uint dpi = Monitors.FromRect(visual).Dpi;
         int grip = IconGrid.EdgeGrip(dpi);
         int topGrip = IconGrid.TopGrip(dpi);
@@ -684,34 +549,6 @@ internal sealed class FenceWindow : INativeWindow
         int width = rect.Right - rect.Left;
         int height = rect.Bottom - rect.Top;
         return rect.Left == origin.X && rect.Top == origin.Y && width == origin.Width && height == cover;
-    }
-
-    private static PixelRect Resize(PixelRect start, FenceEdge hit, int dx, int dy, int minWidth, int minHeight)
-    {
-        int x = start.X;
-        int y = start.Y;
-        int right = start.Right;
-        int bottom = start.Bottom;
-        if (hit is FenceEdge.Left or FenceEdge.TopLeft or FenceEdge.BottomLeft) x = start.X + dx;
-        if (hit is FenceEdge.Right or FenceEdge.TopRight or FenceEdge.BottomRight) right = start.Right + dx;
-        if (hit is FenceEdge.Top or FenceEdge.TopLeft or FenceEdge.TopRight) y = start.Y + dy;
-        if (hit is FenceEdge.Bottom or FenceEdge.BottomLeft or FenceEdge.BottomRight) bottom = start.Bottom + dy;
-        int width = Math.Max(minWidth, right - x);
-        int height = Math.Max(minHeight, bottom - y);
-        if (right - x < minWidth) x = right - minWidth;
-        if (bottom - y < minHeight) y = bottom - minHeight;
-        return new PixelRect(x, y, width, height);
-    }
-
-    private static PixelRect StayOnScreen(PixelRect rect, PixelRect work)
-    {
-        int x = rect.X;
-        int y = rect.Y;
-        if (x + 48 > work.Right) x = work.Right - 48;
-        if (y + 24 > work.Bottom) y = work.Bottom - 24;
-        if (x + rect.Width < work.X + 48) x = work.X + 48 - rect.Width;
-        if (y < work.Y) y = work.Y;
-        return new PixelRect(x, y, rect.Width, rect.Height);
     }
 
     public static int CursorFor(FenceEdge hit) => hit switch

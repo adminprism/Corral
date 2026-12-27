@@ -32,6 +32,9 @@ internal sealed class PortalWindow : System.Windows.Forms.Form
     private readonly PortalShade _shade = new();
 
     public bool IsInteracting { get; private set; }
+    // Возврат окон по горячей клавише не должен перехватывать ввод
+    // у текущего приложения. Клик по папке активирует её как обычно.
+    protected override bool ShowWithoutActivation => true;
     internal bool Uses(FenceModel model) => ReferenceEquals(_model, model);
     public bool IsRested => _rested;
 
@@ -58,6 +61,8 @@ internal sealed class PortalWindow : System.Windows.Forms.Form
         _header.MouseDown += HeaderMouseDown;
 
         _title.AutoSize = false;
+        _title.BackColor = System.Drawing.Color.Transparent;
+        _title.UseMnemonic = false;
         _title.Dock = System.Windows.Forms.DockStyle.Fill;
         _title.ForeColor = System.Drawing.Color.White;
         _title.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
@@ -102,7 +107,7 @@ internal sealed class PortalWindow : System.Windows.Forms.Form
     {
         if (!IsHandleCreated) CreateHandle();
         if (!Visible) Show();
-        if (_loaded) return;
+        if (_loaded || _rolled) return;
         _loaded = true;
         Navigate(_model.PortalPath);
     }
@@ -287,7 +292,7 @@ internal sealed class PortalWindow : System.Windows.Forms.Form
     {
         base.OnLocationChanged(e);
         if (_rested) PlaceShade();
-        Report(false);
+        if (IsInteracting) Report(false);
     }
 
     protected override void OnSizeChanged(EventArgs e)
@@ -448,6 +453,7 @@ internal sealed class PortalWindow : System.Windows.Forms.Form
     private void ShowMenu()
     {
         var menu = new System.Windows.Forms.ContextMenuStrip();
+        menu.Closed += (_, _) => menu.Dispose();
         MenuLook.Prepare(menu);
         var keep = new System.Windows.Forms.ToolStripMenuItem(Phrases.Get("menu.keep")) { Checked = _model.KeepVisible };
         MenuLook.Pad(keep);

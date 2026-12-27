@@ -101,10 +101,19 @@ internal sealed class FenceModel
     public bool TabActive { get; set; }
 }
 
+internal sealed record IconRule
+{
+    public bool Enabled { get; init; } = true;
+    public string Include { get; init; } = "";
+    public string Exclude { get; init; } = "";
+    public string TargetId { get; init; } = "";
+}
+
 internal sealed class SavedLayout
 {
     public string Name { get; set; } = "";
     public List<FenceModel> Fences { get; set; } = [];
+    public List<IconRule>? Rules { get; set; }
 }
 
 internal sealed class IconPoint
@@ -128,6 +137,8 @@ internal sealed class AppState
     public bool DarkInterface { get; set; }
     public bool QuickHidden { get; set; }
     public bool RulesSeeded { get; set; }
+    // null сохраняет прежние правила для старых раскладок. Пустой список отключает сортировку.
+    public List<IconRule>? Rules { get; set; }
     public string Language { get; set; } = "en";
 }
 

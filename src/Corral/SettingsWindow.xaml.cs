@@ -381,8 +381,11 @@ public partial class SettingsWindow : Window
 
     private void SaveClick(object sender, RoutedEventArgs e)
     {
-        _controller.LaunchAtStartup = StartupBox.IsChecked == true;
-        _controller.SaveSettings();
+        if (!_controller.SaveSettings(StartupBox.IsChecked == true))
+        {
+            MessageBox.Show(this, Phrases.Get("settings.startupFailed"), "Corral", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         DialogResult = true;
     }
 

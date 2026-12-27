@@ -11,27 +11,37 @@ internal readonly record struct IconMetrics(int SpacingX, int SpacingY, int Icon
 internal sealed class DesktopIcons
 {
     private readonly DesktopHost _host;
-    private readonly Dictionary<string, int> _indexes = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, int> _indexes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string Name, string? Path)> _metadata = new(StringComparer.OrdinalIgnoreCase);
     private IFolderView2? _view;
     private uint? _savedFlags;
     private bool _loggedMove;
     private bool _bindReported;
     private DateTime _bindRetry;
-    private nint? _savedListStyle;
+    private const int StyleIndex = -16;
+    private const int AutoArrange = 0x100;
+    private bool _restoreAutoArrange;
 
     public DesktopIcons(DesktopHost host) => _host = host;
 
-    public IReadOnlyList<DesktopIcon> Snapshot()
+    // null — неполный или недоступный вид. Только успешный обход обновляет индексы для Move.
+    public List<DesktopIcon>? Snapshot()
     {
+        _indexes.Clear();
+        if (!_host.IsAlive() || _host.ListView().IsNull) return null;
         var view = View();
-        if (view == null) return [];
+        if (view == null) return null;
         var folder = (IFolderView)view;
-        if (folder.ItemCount(0, out int count) != 0 || count <= 0) return [];
+        if (folder.ItemCount(0, out int count) != 0 || count < 0)
+        {
+            Invalidate();
+            return null;
+        }
 
         var origin = _host.ListOrigin();
         var iid = typeof(IShellItem).GUID;
         var icons = new List<DesktopIcon>(count);
-        _indexes.Clear();
+        var indexes = new Dictionary<string, int>(count, StringComparer.OrdinalIgnoreCase);
         for (int index = 0; index < count; index++)
         {
             object? itemObject = null;
@@ -40,18 +50,20 @@ internal sealed class DesktopIcons
             {
                 var itemId = iid;
                 if (view.GetItem(index, ref itemId, out itemObject) != 0 || itemObject is not IShellItem item)
-                    continue;
+                    return null;
                 if (item.GetDisplayName(ShellIds.SigdnDesktopAbsoluteParsing, out var key) != 0 || string.IsNullOrWhiteSpace(key))
-                    continue;
-                item.GetDisplayName(ShellIds.SigdnNormalDisplay, out var name);
-                string? path = null;
-                if (item.GetDisplayName(ShellIds.SigdnFileSystemPath, out var file) == 0)
-                    path = file;
-                var position = new PixelPoint(origin.X, origin.Y);
-                if (folder.Item(index, out pidl) == 0 && folder.GetItemPosition(pidl, out var point) == 0)
-                    position = new PixelPoint(origin.X + point.x, origin.Y + point.y);
-                _indexes[key] = index;
-                icons.Add(new DesktopIcon(key, name ?? key, path, position));
+                    return null;
+                if (!_metadata.TryGetValue(key, out var details))
+                {
+                    item.GetDisplayName(ShellIds.SigdnNormalDisplay, out var name);
+                    string? path = item.GetDisplayName(ShellIds.SigdnFileSystemPath, out var file) == 0 ? file : null;
+                    _metadata[key] = details = (name ?? key, path);
+                }
+                if (folder.Item(index, out pidl) != 0 || pidl == 0 || folder.GetItemPosition(pidl, out var point) != 0)
+                    return null;
+                if (!indexes.TryAdd(key, index)) continue;
+                var position = new PixelPoint(origin.X + point.x, origin.Y + point.y);
+                icons.Add(new DesktopIcon(key, details.Name, details.Path, position));
             }
             finally
             {
@@ -60,6 +72,8 @@ internal sealed class DesktopIcons
             }
         }
 
+        if (folder.ItemCount(0, out var finalCount) != 0 || finalCount != count) return null;
+        _indexes = indexes;
         return icons;
     }
 
@@ -89,11 +103,11 @@ internal sealed class DesktopIcons
 
     public void SuspendArrange()
     {
-        AllowFreePlacement();
         var view = View();
         if (view == null) return;
         if (view.GetCurrentFolderFlags(out uint flags) != 0) return;
         _savedFlags ??= flags;
+        AllowFreePlacement();
         if ((flags & ShellIds.ArrangeMask) != 0)
             view.SetCurrentFolderFlags(ShellIds.ArrangeMask, 0);
     }
@@ -102,21 +116,19 @@ internal sealed class DesktopIcons
     {
         var list = _host.ListView();
         if (list.IsNull) return;
-        const int styleIndex = -16;
-        const int autoArrange = 0x100;
-        nint style = GetWindowLongPtr(list, styleIndex);
-        if ((style & autoArrange) == 0) return;
-        _savedListStyle ??= style;
-        SetWindowLongPtr(list, styleIndex, style & ~autoArrange);
+        nint style = GetWindowLongPtr(list, StyleIndex);
+        if ((style & AutoArrange) == 0) return;
+        _restoreAutoArrange = true;
+        SetWindowLongPtr(list, StyleIndex, style & ~AutoArrange);
     }
 
     public void RestoreArrange()
     {
-        if (_savedListStyle is nint style)
+        if (_restoreAutoArrange)
         {
             var list = _host.ListView();
-            if (!list.IsNull) SetWindowLongPtr(list, -16, style);
-            _savedListStyle = null;
+            if (!list.IsNull) SetWindowLongPtr(list, StyleIndex, GetWindowLongPtr(list, StyleIndex) | AutoArrange);
+            _restoreAutoArrange = false;
         }
 
         if (_savedFlags is not uint flags) return;
@@ -127,20 +139,18 @@ internal sealed class DesktopIcons
     public void ApplyFlags(uint flags) =>
         View()?.SetCurrentFolderFlags(ShellIds.ArrangeMask, flags & ShellIds.ArrangeMask);
 
-    public uint CurrentFlags()
+    public uint? CurrentFlags()
     {
         var view = View();
-        if (view == null || view.GetCurrentFolderFlags(out uint flags) != 0) return 0;
+        if (view == null || view.GetCurrentFolderFlags(out uint flags) != 0) return null;
         return flags;
     }
 
-    public void Move(IReadOnlyDictionary<string, PixelPoint> positions)
+    public bool Move(IReadOnlyDictionary<string, PixelPoint> positions)
     {
-        if (positions.Count == 0) return;
+        if (positions.Count == 0) return true;
         var list = _host.ListView();
-        if (list.IsNull) return;
-        if (positions.Keys.Any(key => !_indexes.ContainsKey(key)))
-            Snapshot();
+        if (list.IsNull) return false;
 
         var origin = _host.ListOrigin();
         int moved = 0;
@@ -148,7 +158,7 @@ internal sealed class DesktopIcons
         int firstY = 0;
         foreach (var (key, screen) in positions)
         {
-            if (!_indexes.TryGetValue(key, out int index)) continue;
+            if (!_indexes.TryGetValue(key, out int index)) return false;
             int x = screen.X - origin.X;
             int y = screen.Y - origin.Y;
             if (moved == 0)
@@ -159,15 +169,15 @@ internal sealed class DesktopIcons
 
             // Координаты упакованы в lParam. Указатель Explorer прочитал бы в своём процессе и перезапустил стол.
             // PostMessage не ждёт ответа: SendMessage с потока хука может встать в ожидании Explorer.
-            if (!PostMessage(list, ListViewSetPosition, index, Pack(x, y))) continue;
+            if (!PostMessage(list, ListViewSetPosition, index, Pack(x, y))) return false;
             PostMessage(list, ListViewRedraw, index, index);
             moved++;
         }
 
-        if (moved == 0) return;
-        if (_loggedMove) return;
+        if (moved == 0 || _loggedMove) return true;
         _loggedMove = true;
         Log.Info($"Перенос {moved} значков, первый клиент {firstX},{firstY}, начало списка {origin.X},{origin.Y}");
+        return true;
     }
 
     private const int ListViewSetPosition = 0x100F;
@@ -188,8 +198,16 @@ internal sealed class DesktopIcons
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
     private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
 
+    public void ForgetMetadata(string? path)
+    {
+        if (path == null) _metadata.Clear();
+        else _metadata.Remove(path);
+    }
+
     public void Invalidate()
     {
+        _metadata.Clear();
+        _indexes.Clear();
         _view = null;
         _bindReported = false;
     }

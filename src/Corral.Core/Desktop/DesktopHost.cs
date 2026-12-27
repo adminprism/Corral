@@ -14,6 +14,7 @@ internal sealed class DesktopHost
 
     public bool Attach()
     {
+        DefView = Worker = HWND.Null;
         unsafe
         {
             Progman = PInvoke.FindWindow("Progman", null!);
@@ -89,8 +90,7 @@ internal sealed class DesktopHost
         if (DefView.IsNull) return HWND.Null;
         unsafe
         {
-            var list = PInvoke.FindWindowEx(DefView, HWND.Null, "SysListView32", null!);
-            return list.IsNull ? DefView : list;
+            return PInvoke.FindWindowEx(DefView, HWND.Null, "SysListView32", null!);
         }
     }
 

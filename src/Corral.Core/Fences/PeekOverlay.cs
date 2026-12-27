@@ -48,10 +48,19 @@ internal sealed class PeekOverlay : INativeWindow
 
     public void Update(PixelRect visual, FenceModel model, FenceCorner corner, bool rested, PeekView icons, IReadOnlyList<string>? tabs = null, int activeTab = 0)
     {
-        _visual = visual;
-        _titleHeight = IconGrid.TitleHeight(Monitors.FromRect(visual).Dpi);
+        int titleHeight = IconGrid.TitleHeight(Monitors.FromRect(visual).Dpi);
         var color = FencePainter.Parse(model.Color);
-        _color = rested ? FencePainter.Lighten(color) : color;
+        if (rested) color = FencePainter.Lighten(color);
+        byte body = rested ? FencePainter.RestedAlpha(model.Opacity) : FencePainter.BodyAlpha(model.Opacity);
+        if (_visual == visual && _titleHeight == titleHeight && _color == color && _bodyAlpha == body &&
+            _caption == model.Title && _activeTab == activeTab && _corner == corner && _border == model.ShowBorder &&
+            _visibleRows == icons.VisibleRows && _totalRows == icons.TotalRows && _scroll == icons.Scroll &&
+            _iconSize == icons.IconSize && _spacingX == icons.SpacingX && _spacingY == icons.SpacingY &&
+            _glyphs.AsSpan().SequenceEqual(icons.Glyphs) && _tabs.SequenceEqual(tabs ?? []) &&
+            PInvoke.IsWindow(_body).Value != 0 && PInvoke.IsWindow(_title).Value != 0) return;
+        _visual = visual;
+        _titleHeight = titleHeight;
+        _color = color;
         _caption = model.Title;
         _tabs = tabs == null || tabs.Count < 2 ? [] : tabs.ToArray();
         _activeTab = activeTab;
@@ -64,7 +73,6 @@ internal sealed class PeekOverlay : INativeWindow
         _iconSize = icons.IconSize;
         _spacingX = icons.SpacingX;
         _spacingY = icons.SpacingY;
-        byte body = rested ? FencePainter.RestedAlpha(model.Opacity) : FencePainter.BodyAlpha(model.Opacity);
         if (!Ensure(ref _body, visual, ref _bodyAlpha)) return;
         Apply(_body, body, ref _bodyAlpha);
         Paint(_body);

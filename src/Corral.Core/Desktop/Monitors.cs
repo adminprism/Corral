@@ -11,6 +11,7 @@ internal sealed record MonitorInfo(string Device, PixelRect Bounds, PixelRect Wo
 internal static class Monitors
 {
     private static List<MonitorInfo> _all = [];
+    private static PixelRect _virtualBounds;
 
     public static IReadOnlyList<MonitorInfo> All => _all;
 
@@ -22,11 +23,7 @@ internal static class Monitors
         get
         {
             if (_all.Count == 0) Refresh();
-            int left = _all.Min(m => m.Bounds.X);
-            int top = _all.Min(m => m.Bounds.Y);
-            int right = _all.Max(m => m.Bounds.Right);
-            int bottom = _all.Max(m => m.Bounds.Bottom);
-            return new PixelRect(left, top, right - left, bottom - top);
+            return _virtualBounds;
         }
     }
 
@@ -44,6 +41,9 @@ internal static class Monitors
         }
 
         _all = list.Count > 0 ? list : [PrimaryFallback()];
+        int left = _all.Min(m => m.Bounds.X);
+        int top = _all.Min(m => m.Bounds.Y);
+        _virtualBounds = new PixelRect(left, top, _all.Max(m => m.Bounds.Right) - left, _all.Max(m => m.Bounds.Bottom) - top);
     }
 
     public static MonitorInfo FromPoint(PixelPoint point)
@@ -76,27 +76,30 @@ internal static class Monitors
     {
         if (_all.Count == 0) Refresh();
         var probe = new PixelPoint(point.X + 8, point.Y + 8);
-        return !_all.Any(m => m.Bounds.Contains(probe));
+        foreach (var monitor in _all)
+            if (monitor.Bounds.Contains(probe)) return false;
+        return true;
     }
 
     public static PixelPoint Park(int index)
     {
         var bounds = VirtualBounds;
-        return new PixelPoint(bounds.X - 12000, bounds.Y - 12000 - index * 8);
+        // Координаты списка передаются как два 16-битных числа со знаком.
+        return new PixelPoint(bounds.X - 12000 - index / 1024 * 8, bounds.Y - 12000 - index % 1024 * 8);
     }
 
     public static PixelPoint Recovery(int index)
     {
         var work = Primary.Work;
-        int column = index % 8;
-        int row = index / 8;
-        return new PixelPoint(work.X + 24 + column * 90, work.Y + 24 + row * 100);
+        int columns = Math.Max(1, work.Width / 90);
+        int rows = Math.Max(1, work.Height / 100);
+        return new PixelPoint(work.X + 24 + index % columns * 90, work.Y + 24 + index / columns % rows * 100);
     }
 
     public static PixelRect Clamp(PixelRect rect, PixelRect work, int minWidth, int minHeight)
     {
-        int width = Math.Clamp(rect.Width, minWidth, Math.Max(minWidth, work.Width));
-        int height = Math.Clamp(rect.Height, minHeight, Math.Max(minHeight, work.Height));
+        int width = Math.Clamp(rect.Width, Math.Min(minWidth, work.Width), work.Width);
+        int height = Math.Clamp(rect.Height, Math.Min(minHeight, work.Height), work.Height);
         int x = Math.Clamp(rect.X, work.X, Math.Max(work.X, work.Right - width));
         int y = Math.Clamp(rect.Y, work.Y, Math.Max(work.Y, work.Bottom - height));
         return new PixelRect(x, y, width, height);
@@ -111,7 +114,8 @@ internal static class Monitors
         uint dpi = 96;
         unsafe
         {
-            if (PInvoke.GetDpiForMonitor(monitor, Windows.Win32.UI.HiDpi.MONITOR_DPI_TYPE.MDT_EFFECTIVE_DPI, out var x, out _) .Succeeded)
+            if (OperatingSystem.IsWindowsVersionAtLeast(10) &&
+                PInvoke.GetDpiForMonitor(monitor, Windows.Win32.UI.HiDpi.MONITOR_DPI_TYPE.MDT_EFFECTIVE_DPI, out var x, out _).Succeeded)
                 dpi = x == 0 ? 96 : x;
         }
 

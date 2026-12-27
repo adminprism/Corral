@@ -126,7 +126,7 @@ internal sealed class ManualWindow : System.Windows.Forms.Form
         Font? font = null;
         if (disposing)
         {
-            _host.Controls.Clear();
+            ClearSections();
             _headingFont?.Dispose();
             _headingFont = null;
             retired = _retireBody;
@@ -162,9 +162,14 @@ internal sealed class ManualWindow : System.Windows.Forms.Form
         Chrome.Caption(Handle);
     }
 
+    private void ClearSections()
+    {
+        while (_host.Controls.Count > 0) _host.Controls[^1].Dispose();
+    }
+
     private void Fill()
     {
-        _host.Controls.Clear();
+        ClearSections();
         EnsureFonts();
         int inner = Math.Max(280, ClientSize.Width - 16 - System.Windows.Forms.SystemInformation.VerticalScrollBarWidth);
         int textWidth = Math.Max(240, inner - 32);

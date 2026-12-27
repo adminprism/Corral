@@ -7,9 +7,9 @@ internal readonly record struct PixelPoint(int X, int Y)
 
     public int DistanceTo(PixelPoint other)
     {
-        var dx = X - other.X;
-        var dy = Y - other.Y;
-        return (int)Math.Sqrt(dx * dx + dy * dy);
+        double dx = (double)X - other.X;
+        double dy = (double)Y - other.Y;
+        return (int)Math.Min(int.MaxValue, Math.Sqrt(dx * dx + dy * dy));
     }
 }
 

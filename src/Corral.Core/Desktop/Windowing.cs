@@ -150,7 +150,7 @@ internal static class Windowing
         {
             var info = new WNDCLASSEXW
             {
-                cbSize = (uint)sizeof(WNDCLASSEXW),
+                cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
                 lpfnWndProc = _procedure!,
                 hCursor = default,
                 lpszClassName = className

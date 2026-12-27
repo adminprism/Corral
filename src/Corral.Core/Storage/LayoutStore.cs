@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Corral.Fences;
 using Corral.Models;
 
 namespace Corral.Storage;
@@ -6,8 +7,10 @@ namespace Corral.Storage;
 internal sealed class LayoutStore
 {
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
-    private readonly string _directory = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Corral");
+    private readonly string _directory;
+
+    public LayoutStore(string? directory = null) =>
+        _directory = directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Corral");
 
     public string LayoutPath => Path.Combine(_directory, "layout.json");
     public string BackupPath => Path.Combine(_directory, "original-icons.json");
@@ -16,29 +19,35 @@ internal sealed class LayoutStore
     {
         try
         {
-            if (!File.Exists(LayoutPath)) return new AppState();
-            return Restore(JsonSerializer.Deserialize<AppState>(File.ReadAllText(LayoutPath), Options));
+            var state = JsonSerializer.Deserialize<AppState>(File.ReadAllText(LayoutPath), Options);
+            return Restore(state ?? throw new JsonException("Пустая раскладка."));
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
-            Log.Error("Не удалось прочитать раскладку.", exception);
+            return new AppState();
+        }
+        catch (JsonException exception)
+        {
+            // Сохраняем исходный файл до первого автосохранения новой раскладки.
+            var path = $"{LayoutPath}.{Guid.NewGuid():N}.invalid";
+            File.Copy(LayoutPath, path);
+            Log.Error($"Повреждённая раскладка сохранена в {path}.", exception);
             return new AppState();
         }
     }
 
-    public void Save(AppState state)
-    {
-        Directory.CreateDirectory(_directory);
-        var copy = JsonSerializer.Deserialize<AppState>(JsonSerializer.Serialize(state, Options), Options) ?? state;
-        File.WriteAllText(LayoutPath, JsonSerializer.Serialize(copy, Options));
-    }
+    public void Save(AppState state) => Write(LayoutPath, state, overwrite: true);
 
     public IconBackup? LoadBackup()
     {
         try
         {
             if (!File.Exists(BackupPath)) return null;
-            return JsonSerializer.Deserialize<IconBackup>(File.ReadAllText(BackupPath), Options);
+            var backup = JsonSerializer.Deserialize<IconBackup>(File.ReadAllText(BackupPath), Options);
+            if (backup?.Icons == null) return null;
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            backup.Icons.RemoveAll(icon => icon == null || string.IsNullOrWhiteSpace(icon.Key) || !keys.Add(icon.Key));
+            return backup;
         }
         catch (Exception exception)
         {
@@ -47,10 +56,21 @@ internal sealed class LayoutStore
         }
     }
 
-    public void SaveBackup(IconBackup backup)
+    public void SaveBackup(IconBackup backup) => Write(BackupPath, backup, overwrite: false);
+
+    private void Write<T>(string path, T data, bool overwrite)
     {
         Directory.CreateDirectory(_directory);
-        File.WriteAllText(BackupPath, JsonSerializer.Serialize(backup, Options));
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(data, Options));
+            File.Move(temp, path, overwrite);
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
     }
 
     public static AppState Clone(AppState state) =>
@@ -64,77 +84,60 @@ internal sealed class LayoutStore
         if (state.FreePositions != null)
         {
             foreach (var pair in state.FreePositions)
-                free[pair.Key] = pair.Value;
+                if (!string.IsNullOrWhiteSpace(pair.Key) && pair.Value != null)
+                    free[pair.Key] = pair.Value;
         }
 
         state.FreePositions = free;
-        FillCorners(state.Fences, state.CornerStyle);
-        RepairGroups(state.Fences);
-        if (state.Snapshots != null)
+        state.DefaultColor = FencePainter.Format(FencePainter.Parse(state.DefaultColor));
+        state.DefaultOpacity = Math.Clamp(state.DefaultOpacity, FenceLimits.MinOpacity, FenceLimits.MaxOpacity);
+        if (!Enum.IsDefined(state.CornerStyle)) state.CornerStyle = FenceCorner.Round;
+        RepairFences(state.Fences ??= [], state.CornerStyle);
+        state.Rules = IconRules.Repair(state.Rules, state.Fences);
+        state.Snapshots ??= [];
+        state.Snapshots.RemoveAll(snapshot => snapshot == null || string.IsNullOrWhiteSpace(snapshot.Name));
+        foreach (var snapshot in state.Snapshots)
         {
-            foreach (var snapshot in state.Snapshots)
-            {
-                FillCorners(snapshot.Fences, state.CornerStyle);
-                RepairGroups(snapshot.Fences);
-            }
+            RepairFences(snapshot.Fences ??= [], state.CornerStyle);
+            snapshot.Rules = IconRules.Repair(snapshot.Rules, snapshot.Fences);
         }
         return state;
     }
 
-    private static void FillCorners(IEnumerable<FenceModel>? fences, FenceCorner corner)
+    private static void RepairFences(List<FenceModel> fences, FenceCorner corner)
     {
-        if (fences == null) return;
+        fences.RemoveAll(fence => fence == null);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var icons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var fence in fences)
-            fence.Corner ??= corner;
-    }
-
-    // Пустая группа и группа из одной области — обычное окно. У остальных ровно одна активная вкладка.
-    private static void RepairGroups(IEnumerable<FenceModel>? fences)
-    {
-        if (fences == null) return;
-        var list = fences as IList<FenceModel> ?? fences.ToList();
-        foreach (var fence in list)
         {
-            fence.GroupId ??= "";
-            if (fence.Kind == FenceKind.Icons) continue;
-            fence.GroupId = "";
-            fence.TabOrder = 0;
-            fence.TabActive = false;
-        }
-
-        foreach (var group in list.Where(fence => fence.Kind == FenceKind.Icons && fence.GroupId.Length > 0).GroupBy(fence => fence.GroupId))
-        {
-            var members = group.OrderBy(fence => fence.TabOrder).ThenBy(fence => fence.Id, StringComparer.Ordinal).ToList();
-            if (members.Count < 2)
+            if (string.IsNullOrWhiteSpace(fence.Id) || !ids.Add(fence.Id))
             {
-                ClearTab(members[0]);
-                continue;
+                fence.Id = Guid.NewGuid().ToString("N");
+                ids.Add(fence.Id);
             }
 
-            int active = members.FindIndex(fence => fence.TabActive);
-            if (active < 0) active = 0;
-            var host = members[active];
-            bool keep = members.Exists(fence => fence.KeepVisible);
-            for (int index = 0; index < members.Count; index++)
+            fence.Title ??= "Area";
+            fence.MonitorDevice ??= "";
+            fence.Width = Math.Max(1, fence.Width);
+            fence.Height = Math.Max(1, fence.Height);
+            fence.Color = FencePainter.Format(FencePainter.Parse(fence.Color));
+            if (fence.Corner is not { } style || !Enum.IsDefined(style)) fence.Corner = corner;
+            if (!Enum.IsDefined(fence.Kind)) fence.Kind = FenceKind.Icons;
+            if (!Enum.IsDefined(fence.Sort)) fence.Sort = SortMode.Manual;
+            fence.Icons ??= [];
+            if (fence.Kind == FenceKind.Portal)
             {
-                var member = members[index];
-                member.TabOrder = index;
-                member.TabActive = index == active;
-                member.RolledUp = host.RolledUp;
-                member.KeepVisible = keep;
-                member.MonitorDevice = host.MonitorDevice;
-                member.X = host.X;
-                member.Y = host.Y;
-                member.Width = host.Width;
-                member.Height = host.Height;
+                fence.Opacity = 1;
+                fence.Icons.Clear();
+            }
+            else
+            {
+                fence.Opacity = Math.Clamp(fence.Opacity, FenceLimits.MinOpacity, FenceLimits.MaxOpacity);
+                fence.Icons.RemoveAll(key => string.IsNullOrWhiteSpace(key) || !icons.Add(key));
             }
         }
-    }
 
-    private static void ClearTab(FenceModel fence)
-    {
-        fence.GroupId = "";
-        fence.TabOrder = 0;
-        fence.TabActive = false;
+        TabGroups.Repair(fences);
     }
 }

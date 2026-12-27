@@ -1,8 +1,8 @@
 Corral is a free replacement for Stardock Fences. It keeps the real Windows 11 desktop icons inside translucent areas.
 
-**Download:** [Corral-Setup.exe](https://github.com/adminprism/Corral/releases/download/v1.0.1/Corral-Setup.exe)
+**[Download Corral-Setup.exe](https://github.com/adminprism/Corral/releases/download/v1.1.0/Corral-Setup.exe)**
 
-The installer is attached to [release v1.0.1](https://github.com/adminprism/Corral/releases/tag/v1.0.1). It is not stored in the source tree.
+The installer is attached to [release v1.1.0](https://github.com/adminprism/Corral/releases/tag/v1.1.0).
 
 ![Rolled-up areas on the desktop](docs/images/areas.png)
 
@@ -22,7 +22,7 @@ Ctrl+Alt+D shows the areas above other windows. Escape puts them back. A rolled-
 
 Corral needs 64-bit Windows 11. A separate .NET install is not required.
 
-1. Download [Corral-Setup.exe](https://github.com/adminprism/Corral/releases/download/v1.0.1/Corral-Setup.exe).
+1. Download [Corral-Setup.exe](https://github.com/adminprism/Corral/releases/download/v1.1.0/Corral-Setup.exe).
 2. Run it. Administrator rights are not required. Choose the disk and folder. The suggested folder is `%LocalAppData%\Programs\Corral`.
 3. Check “Create a desktop shortcut” to put a Corral icon on the desktop. Check “Create a Start menu shortcut” for the Start menu. Each shortcut is created only when its box is checked.
 
@@ -38,9 +38,34 @@ You can also create an area by right-dragging on empty desktop. A short right-cl
 
 Themes, color, corners, border, opacity, roll-up, fade, language, and the dark theme apply at once. The dark theme changes the program windows and does not change area colors.
 
+### Icon rules
+
+Open **Icon rules…** from the tray. Rules run from top to bottom. Use **Add**, **Remove**, **Up**, and **Down** to edit the list. The first enabled rule that matches the file name and passes its exclusions wins. **Leave in place** stops the search. Use commas or semicolons to separate masks. Matching ignores case. `*` matches any text and `?` matches one character.
+
+| File name | Except | Example destination |
+|---|---|---|
+| `Screenshot*.png` | | Screenshots |
+| `*.pdf, *.docx` | `Private*` | Documents |
+| `*.zip, *.rar` | | Archives |
+| `*` | | Incoming |
+
+Create destination areas first. Folder windows cannot be destinations. By default, rules only affect new icons. Dropping an icon directly in an area takes precedence. To reorganize existing icons, including those in other areas, check **Also apply to existing icons** and confirm the proposed moves. File locations stay unchanged. Named layouts include the rules.
+
+Corral watches the user and public desktop folders for changes and checks Explorer every five seconds as a fallback.
+
 ## Build from source
 
 You need the .NET 8 SDK and Inno Setup 6.
+
+Run `dotnet test Corral.sln -c Release` on Windows to check the layout logic and saved files. The tests use simulated icons and temporary layouts.
+
+To measure the time and memory allocated per layout calculation, run the following command twice on the same machine before and after a change. The benchmark averages 100 calculations for each set of 100, 500, and 1,000 icons in five unchanged areas. Explorer and window rendering are outside the measurement.
+
+```powershell
+dotnet test Corral.sln -c Release -p:Platform=x64 --filter FullyQualifiedName~StableLayout --logger "console;verbosity=detailed"
+```
+
+To build the installer, run these commands from the repository root.
 
 ```
 dotnet publish src/Corral/Corral.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64
@@ -52,5 +77,7 @@ If `iscc` is already on PATH, the second command can be `iscc installer/Corral.i
 The built installer is `installer/output/Corral-Setup.exe`.
 
 ## Updates
+
+**1.1.0.** Open **Icon rules…** from the tray to sort new icons by filename, set priorities and exclusions, or preview changes to existing icons. Named layouts now include rules. Corral watches for desktop changes, caches layout calculations, and keeps keyboard focus in the current app when folder windows reappear.
 
 **1.0.1.** A rolled-up icon area opens when a file or shortcut is dragged onto its title. Dragging a window does not open it.

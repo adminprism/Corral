@@ -23,6 +23,7 @@ internal sealed class PortalShade : INativeWindow
     private int _barHeight;
     private byte _alpha;
     private bool _failed;
+    private PixelPoint? _position;
 
     public void Show(nint owner, int x, int y, int width, int height, System.Drawing.Color color, string caption)
     {
@@ -32,6 +33,10 @@ internal sealed class PortalShade : INativeWindow
             return;
         }
 
+        var position = new PixelPoint(x, y);
+        if (_position == position && _width == width && _barHeight == height && _caption == caption &&
+            _color == color && _owner == owner && PInvoke.IsWindow(_hwnd).Value != 0) return;
+        _position = position;
         _owner = owner;
         _color = color;
         _caption = caption;
@@ -44,12 +49,14 @@ internal sealed class PortalShade : INativeWindow
 
     public void Hide()
     {
+        _position = null;
         if (_hwnd.IsNull || PInvoke.IsWindow(_hwnd).Value == 0) return;
         PInvoke.ShowWindow(_hwnd, SHOW_WINDOW_CMD.SW_HIDE);
     }
 
     public void Close()
     {
+        _position = null;
         var hwnd = _hwnd;
         _hwnd = default;
         _alpha = 0;
